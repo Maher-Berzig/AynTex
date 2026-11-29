@@ -149,9 +149,40 @@ class ResizableImageWidget(QWidget):
         self.erase_all_btn.setFixedSize(30, 24)
         self.erase_all_btn.setToolTip("Erase all drawings (reset to original)")
         self.erase_all_btn.clicked.connect(self.erase_all_drawings)
-        btn_layout.addWidget(self.erase_all_btn)        
+        btn_layout.addWidget(self.erase_all_btn)
 
+        # --- Paste clipboard image beside the current image (concatenate) ---
+        self.paste_up_btn = QPushButton("⬆")
+        self.paste_up_btn.setFixedSize(30, 24)
+        self.paste_up_btn.setToolTip(
+            "Paste clipboard image ABOVE the current image (concatenate)")
+        self.paste_up_btn.clicked.connect(
+            lambda: self.paste_image_direction('up'))
+        btn_layout.addWidget(self.paste_up_btn)
 
+        self.paste_down_btn = QPushButton("⬇")
+        self.paste_down_btn.setFixedSize(30, 24)
+        self.paste_down_btn.setToolTip(
+            "Paste clipboard image BELOW the current image (concatenate)")
+        self.paste_down_btn.clicked.connect(
+            lambda: self.paste_image_direction('down'))
+        btn_layout.addWidget(self.paste_down_btn)
+
+        self.paste_left_btn = QPushButton("⬅")
+        self.paste_left_btn.setFixedSize(30, 24)
+        self.paste_left_btn.setToolTip(
+            "Paste clipboard image to the LEFT of the current image (concatenate)")
+        self.paste_left_btn.clicked.connect(
+            lambda: self.paste_image_direction('left'))
+        btn_layout.addWidget(self.paste_left_btn)
+
+        self.paste_right_btn = QPushButton("➡")
+        self.paste_right_btn.setFixedSize(30, 24)
+        self.paste_right_btn.setToolTip(
+            "Paste clipboard image to the RIGHT of the current image (concatenate)")
+        self.paste_right_btn.clicked.connect(
+            lambda: self.paste_image_direction('right'))
+        btn_layout.addWidget(self.paste_right_btn)
 
         # --- Brush size spinner (shown only in draw/erase mode) ---
         from PyQt5.QtWidgets import QSpinBox
@@ -231,6 +262,87 @@ class ResizableImageWidget(QWidget):
                 )
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to save image:\n{str(e)}")
+            
+    def paste_image_direction(self, direction):
+        """Paste the clipboard image and concatenate it with the current image.
+
+        direction: 'up' | 'down' | 'left' | 'right'
+          - 'up'    : pasted image on top, current image below
+          - 'down'  : current image on top, pasted image below
+          - 'left'  : pasted image on the left, current image on the right
+          - 'right' : current image on the left, pasted image on the right
+
+        The narrower image (up/down) or shorter image (left/right) is
+        centred on the other axis.  Works on the editable pixmap, so any
+        drawings already made are preserved in the combined image.
+
+        The previous state is pushed onto the existing undo stack, so the
+        existing "\u21B6 Undo last crop" button will revert it.
+        """
+        from PyQt5.QtGui import QPainter
+
+        # Exit any active crop / draw mode first
+        self._exit_drawing_mode()
+        self._exit_crop_mode()
+
+        # Grab clipboard image
+        clipboard = QApplication.clipboard()
+        mime = clipboard.mimeData()
+        if mime is None or not mime.hasImage():
+            QMessageBox.information(
+                self, "Info", "No image found in the clipboard.")
+            return
+        clip_image = clipboard.image()
+        if clip_image.isNull():
+            QMessageBox.information(
+                self, "Info", "The clipboard does not contain a valid image.")
+            return
+
+        clip_pixmap = QPixmap.fromImage(clip_image)
+        current = self.editable_pixmap
+        cw, ch = current.width(), current.height()
+        pw, ph = clip_pixmap.width(), clip_pixmap.height()
+
+        # Compute canvas size and the placement of each image
+        if direction in ('up', 'down'):
+            new_w = max(cw, pw)
+            new_h = ch + ph
+            x_cur   = (new_w - cw) // 2
+            x_paste = (new_w - pw) // 2
+            if direction == 'up':
+                y_paste, y_cur = 0, ph          # pasted on top
+            else:
+                y_paste, y_cur = ch, 0          # pasted on bottom
+        else:                                   # 'left' / 'right'
+            new_w = cw + pw
+            new_h = max(ch, ph)
+            y_cur   = (new_h - ch) // 2
+            y_paste = (new_h - ph) // 2
+            if direction == 'left':
+                x_paste, x_cur = 0, pw          # pasted on left
+            else:
+                x_paste, x_cur = cw, 0          # pasted on right
+
+        # Compose
+        new_pixmap = QPixmap(new_w, new_h)
+        new_pixmap.fill(Qt.white)
+        painter = QPainter(new_pixmap)
+        painter.drawPixmap(x_paste, y_paste, clip_pixmap)
+        painter.drawPixmap(x_cur,   y_cur,   current)
+        painter.end()
+
+        # Push state so the existing "\u21B6" button can undo it
+        self._crop_undo.append(
+            (self.original_image.copy(), self.editable_pixmap.copy()))
+        self.uncrop_btn.setVisible(True)
+
+        # Combined image becomes the new "original" (drawings preserved)
+        self.original_image  = new_pixmap.toImage()
+        self.original_pixmap = QPixmap.fromImage(self.original_image)
+        self.editable_pixmap = QPixmap.fromImage(self.original_image)
+
+        # Refit to the panel width
+        self.fit_to_width()            
     # ------------------------------------------------------------------ #
     #  Draw / Erase mode toggles
     # ------------------------------------------------------------------ #
