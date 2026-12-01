@@ -2880,10 +2880,10 @@ class KnowledgeDBWidget(QWidget):
 
 
 def add_knowledge_database_to_pdf_viewer(main_window):
-    """Add the knowledge database widget tab to the PDF viewer."""
+    """Add the knowledge database widget tab to the PDF pane (tabbed, horizontal or vertical layout)."""
     lang = main_window.menu_language
     translations = main_window.translations
-    tr = translations[lang]    
+    tr = translations[lang]
     try:
         if not hasattr(main_window, 'pdf_manager'):
             QMessageBox.warning(main_window, "Warning", "PDF manager not available!")
@@ -2891,91 +2891,29 @@ def add_knowledge_database_to_pdf_viewer(main_window):
         if not hasattr(main_window, 'layout_manager'):
             QMessageBox.warning(main_window, "Warning", "Layout manager not available!")
             return
-        layout_manager = main_window.layout_manager
-        pdf_manager    = main_window.pdf_manager
-        if not hasattr(layout_manager, 'pdf_container') or layout_manager.pdf_container is None:
-            layout_manager._recreate_pdf_container()
-        if pdf_manager.pdf_layout_mode != "tabbed":
-            QMessageBox.information(main_window, "Info",
-                "Knowledge Database is only available in tabbed mode.")
+        pdf_manager = main_window.pdf_manager
+        # Works in tabbed AND horizontal/vertical PDF layouts
+        possible_labels = {t["knowledge_database"] for t in translations.values()}
+        tab_name = tr.get("knowledge_database", "Knowledge Database")
+        host, index = pdf_manager.activate_tool_tab(possible_labels)
+        if host is not None:
             return
-        if not hasattr(pdf_manager, 'pdf_tabs') or pdf_manager.pdf_tabs is None:
-            pdf_manager.pdf_tabs = QTabWidget()
-            pdf_manager.pdf_tabs.setTabsClosable(True)
-            if hasattr(pdf_manager, 'close_pdf_tab'):
-                pdf_manager.pdf_tabs.tabCloseRequested.connect(pdf_manager.close_pdf_tab)
-            pdf_layout = layout_manager.pdf_container.layout()
-            if pdf_layout:
-                while pdf_layout.count():
-                    item = pdf_layout.takeAt(0)
-                    if item.widget():
-                        item.widget().setParent(None)
-                        item.widget().deleteLater()
-                pdf_layout.addWidget(pdf_manager.pdf_tabs)
-        tab_widget = pdf_manager.pdf_tabs
-        if tab_widget is None:
-            QMessageBox.critical(main_window, "Error", "Could not initialize PDF tabs")
-            return
-        for i in reversed(range(tab_widget.count())):
-            if tab_widget.tabText(i) in ["Welcome", "No Pdfs", "No PDFs"]:
-                tab_widget.removeTab(i)
-
-        possible_labels = {
-            tr["knowledge_database"] for tr in translations.values()
-        }                
-            
-        for i in range(tab_widget.count()):
-            if tab_widget.tabText(i) in possible_labels:
-                tab_widget.setCurrentIndex(i)
-                return
-        lang_code = 'en'
-        if hasattr(main_window, 'menu_language'):
-            lang_code = main_window.menu_language
-        config_dir = KnowledgeDB._get_config_directory()
-        db_path    = os.path.join(config_dir, "knowledge.db")
-        knowledge_widget = KnowledgeDBWidget(
-            lang=lang_code,
-            db_path=db_path,
-            main_window=main_window
-        )
+        lang_code = getattr(main_window, 'menu_language', 'en')
+        db_path = os.path.join(KnowledgeDB._get_config_directory(), "knowledge.db")
+        widget = KnowledgeDBWidget(lang=lang_code, db_path=db_path, main_window=main_window)
         if not hasattr(main_window, '_knowledge_db_instances'):
             main_window._knowledge_db_instances = []
-        main_window._knowledge_db_instances.append(knowledge_widget)
-        tab_name = tr.get("knowledge_database", "Knowledge Database")
-        tab_index = tab_widget.addTab(knowledge_widget, tab_name)
-        tab_widget.tabBar().setTabData(tab_index, "knowledge_database")   
-        
-        # ── Sync language to Knowledge Database if open ──
-        if hasattr(main_window, '_knowledge_db_instances'):
-            for kb in main_window._knowledge_db_instances:
-                if kb is not None and hasattr(kb, 'refresh_language'):
-                    try:
-                        kb.refresh_language()
-                    except Exception as e:
-                        print(f"Warning: Failed to sync KB language: {e}")                
-        
-        icon_path = "icons/database.svg"
-        if os.path.exists(icon_path):
-            icon = QIcon(icon_path)
-            if not icon.isNull():
-                tab_widget.setTabIcon(tab_index, icon)
-        tab_widget.setCurrentIndex(tab_index)
-        tab_widget.setTabsClosable(True)
-        pdf_layout = layout_manager.pdf_container.layout()
-        if pdf_layout and pdf_layout.indexOf(tab_widget) == -1:
-            while pdf_layout.count():
-                item = pdf_layout.takeAt(0)
-                if item.widget() and item.widget() != tab_widget:
-                    item.widget().setParent(None)
-            pdf_layout.addWidget(tab_widget)
-        tab_widget.show()
-        tab_widget.setVisible(True)
-        knowledge_widget.show()
-        layout_manager.pdf_container.update()
-        #print(f"✅ Knowledge Database tab added at index {tab_index}")
-        #print(f"✅ Language: {lang_code}, Database: {db_path}")
+        main_window._knowledge_db_instances.append(widget)
+        _kb_icon = QIcon("icons/database.svg") if os.path.exists("icons/database.svg") else None
+        host, index = pdf_manager.add_tool_tab(
+            widget, tab_name, _kb_icon, "knowledge_database")
+        for kb in main_window._knowledge_db_instances:
+            if kb is not None and hasattr(kb, 'refresh_language'):
+                try:
+                    kb.refresh_language()
+                except Exception as e:
+                    print(f"Warning: Failed to sync KB language: {e}")
     except Exception as e:
-        QMessageBox.critical(main_window, "Error",
-                             f"Failed to add knowledge database:\n{str(e)}")
+        QMessageBox.critical(main_window, "Error", f"Failed to add knowledge database:\n{str(e)}")
         import traceback
         traceback.print_exc()

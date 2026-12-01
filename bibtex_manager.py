@@ -1709,98 +1709,31 @@ def add_bibtex_manager_tab_to_pdf_viewer(main_window):
 # Integration function  (mirrors add_tools_tab_to_pdf_viewer)
 # =========================================================
 def add_bibtex_manager_tab_to_pdf_viewer(main_window):
-    """Add the BibTeX Manager tab to the PDF viewer."""
+    """Add the BibTeX Manager tab to the PDF pane (tabbed, horizontal or vertical layout)."""
     lang = main_window.menu_language
     translations = main_window.translations
-    tr = translations[lang]    
+    tr = translations[lang]
     try:
         if not hasattr(main_window, 'pdf_manager'):
-            QMessageBox.warning(main_window, "Warning",
-                                "PDF manager not available!")
+            QMessageBox.warning(main_window, "Warning", "PDF manager not available!")
             return
         if not hasattr(main_window, 'layout_manager'):
-            QMessageBox.warning(main_window, "Warning",
-                                "Layout manager not available!")
+            QMessageBox.warning(main_window, "Warning", "Layout manager not available!")
             return
-        layout_manager = main_window.layout_manager
         pdf_manager = main_window.pdf_manager
-        # Ensure PDF container exists
-        if (not hasattr(layout_manager, 'pdf_container')
-                or layout_manager.pdf_container is None):
-            layout_manager._recreate_pdf_container()
-        # Tabbed mode only
-        if pdf_manager.pdf_layout_mode != "tabbed":
-            QMessageBox.information(
-                main_window, "Info",
-                "BibTeX Manager tab is only available in tabbed mode. "
-                "Switch to tabbed mode first.")
+        # Works in tabbed AND horizontal/vertical PDF layouts
+        possible_labels = {t["bibtex_manager"] for t in translations.values()}
+        tab_name = tr.get("bibtex_manager", "BibTeX Manager")
+        host, index = pdf_manager.activate_tool_tab(possible_labels)
+        if host is not None:
             return
-        # Initialise pdf_tabs if needed
-        if (not hasattr(pdf_manager, 'pdf_tabs')
-                or pdf_manager.pdf_tabs is None):
-            from PyQt5.QtWidgets import QTabWidget
-            pdf_manager.pdf_tabs = QTabWidget()
-            pdf_manager.pdf_tabs.setTabsClosable(True)
-            if hasattr(pdf_manager, 'close_pdf_tab'):
-                pdf_manager.pdf_tabs.tabCloseRequested.connect(
-                    pdf_manager.close_pdf_tab)
-            pdf_layout = layout_manager.pdf_container.layout()
-            if pdf_layout:
-                while pdf_layout.count():
-                    item = pdf_layout.takeAt(0)
-                    if item.widget():
-                        item.widget().setParent(None)
-                        item.widget().deleteLater()
-                pdf_layout.addWidget(pdf_manager.pdf_tabs)
-        tab_widget = pdf_manager.pdf_tabs
-        if tab_widget is None:
-            QMessageBox.critical(main_window, "Error",
-                                 "Could not initialise PDF tabs")
-            return
-        # Remove placeholder tabs
-        for i in reversed(range(tab_widget.count())):
-            if tab_widget.tabText(i) in ("Welcome", "No Pdfs", "No PDFs"):
-                tab_widget.removeTab(i)
-        # If tab already exists, just switch to it
-        possible_labels = {
-            tr["bibtex_manager"] for tr in translations.values()
-        }                                
-        for i in range(tab_widget.count()):
-            if tab_widget.tabText(i) in possible_labels:
-                tab_widget.setCurrentIndex(i)
-                return
-        # Create the widget
-        bib_tab = BibTeXManagerWidget(main_window)
-        # Prevent garbage-collection
+        widget = BibTeXManagerWidget(main_window)
         if not hasattr(main_window, '_bibtex_tabs'):
             main_window._bibtex_tabs = []
-        main_window._bibtex_tabs.append(bib_tab)
-        # Add to tab widget
-        tab_name = tr.get("bibtex_manager", "BibTeX Manager")
-        tab_index = tab_widget.addTab(bib_tab, tab_name) 
-        tab_widget.tabBar().setTabData(tab_index, "bibtex_manager")          
-        # ✅ Set SVG icon properly
-        icon = QIcon("icons/bibtex.svg")
-        tab_widget.setTabIcon(tab_index, icon)        
-        tab_widget.setCurrentIndex(tab_index)
-        tab_widget.setTabsClosable(True)
-        # Ensure it is in the layout
-        pdf_layout = layout_manager.pdf_container.layout()
-        if pdf_layout and pdf_layout.indexOf(tab_widget) == -1:
-            while pdf_layout.count():
-                item = pdf_layout.takeAt(0)
-                if item.widget() and item.widget() != tab_widget:
-                    item.widget().setParent(None)
-            pdf_layout.addWidget(tab_widget)
-        tab_widget.show()
-        tab_widget.setVisible(True)
-        bib_tab.show()
-        layout_manager.pdf_container.update()
-        layout_manager.pdf_container.repaint()
-        #print(f"✅ BibTeX Manager tab added at index {tab_index}")
+        main_window._bibtex_tabs.append(widget)
+        host, index = pdf_manager.add_tool_tab(
+            widget, tab_name, QIcon("icons/bibtex.svg"), "bibtex_manager")
     except Exception as e:
-        QMessageBox.critical(
-            main_window, "Error",
-            f"Failed to add BibTeX Manager tab:\n{str(e)}")
+        QMessageBox.critical(main_window, "Error", f"Failed to add BibTeX Manager tab:\n{str(e)}")
         import traceback
         traceback.print_exc()

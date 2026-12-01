@@ -1124,92 +1124,30 @@ class TikZPlotterTab(QWidget):
 # Helper function to add TikZ Plotter tab
 # ============================================================================
 def add_tikz_plotter_tab_to_pdf_viewer(main_window):
-    """Add TikZ Plotter tab to PDF viewer"""
+    """Add TikZ Plotter tab to the PDF pane (tabbed, horizontal or vertical layout)"""
     lang = main_window.menu_language
     translations = main_window.translations
-    tr = translations[lang]          
+    tr = translations[lang]
     try:
-        #print("🔧 add_tikz_plotter_tab_to_pdf_viewer called")
-        
         if not hasattr(main_window, 'pdf_manager'):
             QMessageBox.warning(main_window, "Warning", "PDF manager not available!")
             return
-        
         if not hasattr(main_window, 'layout_manager'):
             QMessageBox.warning(main_window, "Warning", "Layout manager not available!")
             return
-        
-        layout_manager = main_window.layout_manager
         pdf_manager = main_window.pdf_manager
-        
-        if not hasattr(layout_manager, 'pdf_container') or layout_manager.pdf_container is None:
-            layout_manager._recreate_pdf_container()
-        
-        if pdf_manager.pdf_layout_mode != "tabbed":
-            QMessageBox.information(main_window, "Info",
-                "TikZ Plotter requires tabbed mode. Switch to tabbed mode first.")
+        # Works in tabbed AND horizontal/vertical PDF layouts
+        possible_labels = {t["tikz_plotter"] for t in translations.values()}
+        tab_name = tr.get("tikz_plotter", "TikZ Plotter")
+        host, index = pdf_manager.activate_tool_tab(possible_labels)
+        if host is not None:
             return
-        
-        if not hasattr(pdf_manager, 'pdf_tabs') or pdf_manager.pdf_tabs is None:
-            pdf_manager.pdf_tabs = QTabWidget()
-            pdf_manager.pdf_tabs.setTabsClosable(True)
-            if hasattr(pdf_manager, 'close_pdf_tab'):
-                pdf_manager.pdf_tabs.tabCloseRequested.connect(pdf_manager.close_pdf_tab)
-            
-            pdf_layout = layout_manager.pdf_container.layout()
-            if pdf_layout:
-                while pdf_layout.count():
-                    item = pdf_layout.takeAt(0)
-                    if item.widget():
-                        item.widget().setParent(None)
-                        item.widget().deleteLater()
-                pdf_layout.addWidget(pdf_manager.pdf_tabs)
-        
-        tab_widget = pdf_manager.pdf_tabs
-        if tab_widget is None:
-            QMessageBox.critical(main_window, "Error", "Could not initialize PDF tabs")
-            return
-        
-        # Remove placeholder tabs
-        for i in reversed(range(tab_widget.count())):
-            if tab_widget.tabText(i) in ["Welcome", "No Pdfs", "No PDFs"]:
-                tab_widget.removeTab(i)
-        
-        # Check if already exists
-        possible_labels = {
-            tr["tikz_plotter"] for tr in translations.values()
-        }                        
-            
-        for i in range(tab_widget.count()):
-            if tab_widget.tabText(i) in possible_labels:
-                tab_widget.setCurrentIndex(i)
-                #print(f"✅ Switched to existing TikZ Plotter tab")
-                return
-        
-        # Create new tab
-        tikz_tab = TikZPlotterTab(main_window)
-        
+        widget = TikZPlotterTab(main_window)
         if not hasattr(main_window, '_tikz_plotter_tabs'):
             main_window._tikz_plotter_tabs = []
-        main_window._tikz_plotter_tabs.append(tikz_tab)
-
-        tab_name = tr.get("tikz_plotter", "TikZ Plotter")
-        tab_index = tab_widget.addTab(tikz_tab, tab_name)                                    
-        tab_widget.tabBar().setTabData(tab_index, "tikz_plotter")    
-        
-        # ✅ Set SVG icon properly
-        icon = QIcon("icons/tikz.svg")
-        tab_widget.setTabIcon(tab_index, icon)        
-        
-        tab_widget.setCurrentIndex(tab_index)
-        tab_widget.setTabsClosable(True)
-        
-        tab_widget.show()
-        tab_widget.setVisible(True)
-        tikz_tab.show()
-        
-        #print(f"✅ TikZ Plotter tab added at index {tab_index}")
-        
+        main_window._tikz_plotter_tabs.append(widget)
+        host, index = pdf_manager.add_tool_tab(
+            widget, tab_name, QIcon("icons/tikz.svg"), "tikz_plotter")
     except Exception as e:
         QMessageBox.critical(main_window, "Error", f"Failed to add TikZ Plotter tab:\n{str(e)}")
         import traceback

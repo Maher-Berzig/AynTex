@@ -2629,10 +2629,10 @@ class AIAssistantWidget(QWidget):
 
 
 def add_ai_tab_to_pdf_viewer(main_window):
-    """Add AI Assistant tab to PDF viewer"""
+    """Add AI Assistant tab to the PDF pane (tabbed, horizontal or vertical layout)"""
     lang = main_window.menu_language
     translations = main_window.translations
-    tr = translations[lang]        
+    tr = translations[lang]
     try:
         if not hasattr(main_window, 'pdf_manager'):
             QMessageBox.warning(main_window, "Warning", "PDF manager not available!")
@@ -2640,105 +2640,20 @@ def add_ai_tab_to_pdf_viewer(main_window):
         if not hasattr(main_window, 'layout_manager'):
             QMessageBox.warning(main_window, "Warning", "Layout manager not available!")
             return
-
-        layout_manager = main_window.layout_manager
         pdf_manager = main_window.pdf_manager
-
-        if not hasattr(layout_manager, 'pdf_container') or layout_manager.pdf_container is None:
-            layout_manager._recreate_pdf_container()
-
-        if pdf_manager.pdf_layout_mode != "tabbed":
-            QMessageBox.information(main_window, "Info",
-                "AI Assistant is only available in tabbed mode.")
+        # Works in tabbed AND horizontal/vertical PDF layouts
+        possible_labels = {t["ai_assistant"] for t in translations.values()}
+        tab_name = tr.get("ai_assistant", "AI Assistant")
+        host, index = pdf_manager.activate_tool_tab(possible_labels)
+        if host is not None:
             return
-
-        # ✅ Initialize pdf_tabs if needed WITHOUT recreating container
-        if not hasattr(pdf_manager, 'pdf_tabs') or pdf_manager.pdf_tabs is None:
-            from PyQt5.QtWidgets import QTabWidget
-            pdf_manager.pdf_tabs = QTabWidget()
-            pdf_manager.pdf_tabs.setTabsClosable(True)            
-            if hasattr(pdf_manager, 'close_pdf_tab'):
-                pdf_manager.pdf_tabs.tabCloseRequested.connect(pdf_manager.close_pdf_tab)
-            
-            # Add to PDF container layout
-            pdf_layout = layout_manager.pdf_container.layout()
-            if pdf_layout:
-                # Clear existing widgets (welcome tab)
-                while pdf_layout.count():
-                    item = pdf_layout.takeAt(0)
-                    if item.widget():
-                        widget = item.widget()
-                        widget.setParent(None)
-                        widget.deleteLater()
-                # Add the new tab widget
-                pdf_layout.addWidget(pdf_manager.pdf_tabs)
-
-
-        tab_widget = pdf_manager.pdf_tabs
-
-        if tab_widget is None:
-            QMessageBox.critical(main_window, "Error", "Could not initialize PDF tabs")
-            return
-        
-        # ✅ Remove unwanted tabs (Welcome, No Pdfs, etc.)
-        tabs_to_remove = ["Welcome", "No Pdfs", "No PDFs"]
-        for i in reversed(range(tab_widget.count())):
-            tab_text = tab_widget.tabText(i)
-            if tab_text in tabs_to_remove:
-                tab_widget.removeTab(i)
-                #print(f"DEBUG: Removed '{tab_text}' tab")
-        
-        # ✅ Check if Tools tab already exists and is valid
-        possible_labels = {
-            tr["ai_assistant"] for tr in translations.values()
-        }                        
-        
-        existing_tools_index = -1
-        for i in range(tab_widget.count()):
-            if tab_widget.tabText(i) in possible_labels:
-                existing_tools_index = i
-                break
-        
-        if existing_tools_index >= 0:
-            # Tools tab exists, just switch to it
-            tab_widget.setCurrentIndex(existing_tools_index)
-            #print(f"✅ Switched to existing AI Assistant tab at index {existing_tools_index}")
-            return
-
-
         from ai_tab import AIAssistantWidget
-        ai_widget = AIAssistantWidget(main_window)
-        
-        
+        widget = AIAssistantWidget(main_window)
         if not hasattr(main_window, '_ai_tabs'):
             main_window._ai_tabs = []
-        main_window._ai_tabs.append(ai_widget)
-
-        tab_name = tr.get("ai_assistant", "AI Assistant")
-        tab_index = tab_widget.addTab(ai_widget, tab_name)
-        tab_widget.tabBar().setTabData(tab_index, "ai_assistant")    
-        
-        # ✅ Set SVG icon properly
-        icon = QIcon("icons/ai.svg")
-        tab_widget.setTabIcon(tab_index, icon)                
-        
-        tab_widget.setCurrentIndex(tab_index)
-        tab_widget.setTabsClosable(True)
-
-        pdf_layout = layout_manager.pdf_container.layout()
-        if pdf_layout and pdf_layout.indexOf(tab_widget) == -1:
-            while pdf_layout.count():
-                item = pdf_layout.takeAt(0)
-                if item.widget() and item.widget() != tab_widget:
-                    item.widget().setParent(None)
-            pdf_layout.addWidget(tab_widget)
-
-        tab_widget.show()
-        tab_widget.setVisible(True)
-        ai_widget.show()
-        layout_manager.pdf_container.update()
-        layout_manager.pdf_container.repaint()
-
+        main_window._ai_tabs.append(widget)
+        host, index = pdf_manager.add_tool_tab(
+            widget, tab_name, QIcon("icons/ai.svg"), "ai_assistant")
     except Exception as e:
         QMessageBox.critical(main_window, "Error", f"Failed to add AI Assistant:\n{str(e)}")
         import traceback

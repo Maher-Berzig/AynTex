@@ -1837,83 +1837,22 @@ class MenuManager:
                 QMessageBox.critical(self.main_window, "Error", "PDF manager not available")
                 return
             pdf_manager = self.main_window.pdf_manager
-            # Handle both tabbed and H/V modes
-            if pdf_manager.pdf_layout_mode == "tabbed":
-                # Initialize PDF tabs if they don't exist OR if showing welcome
-                if not hasattr(pdf_manager, 'pdf_tabs') or pdf_manager.pdf_tabs is None:
-                    layout_manager._recreate_pdf_container()  # ✅ Use recreate
-                    tab_widget = pdf_manager.pdf_tabs
-                else:
-                    tab_widget = pdf_manager.pdf_tabs
-                    # Check if only welcome tab exists
-                    if tab_widget.count() == 1 and tab_widget.tabText(0) == "Welcome":
-                        layout_manager._recreate_pdf_container()  # ✅ Use recreate
-                        tab_widget = pdf_manager.pdf_tabs
-                if tab_widget is None:
-                    QMessageBox.critical(self.main_window, "Error", "Could not initialize PDF tabs")
+            # Works in tabbed AND horizontal/vertical PDF layouts
+            if pdf_manager.pdf_layout_mode != "tabbed":
+                # H/V: the comparison is already open -> just show it
+                host, _idx = pdf_manager.activate_tool_tab({"PDF Comparison"})
+                if host is not None:
                     return
-                # ✅ Remove welcome tab if it exists
-                for i in reversed(range(tab_widget.count())):
-                    tab_text = tab_widget.tabText(i)
-                    if tab_text == "Welcome":
-                        tab_widget.removeTab(i)
-                        break
-                # Create new comparison viewer
-                comparison_viewer = PDFComparisonViewerSimplified(self.main_window)
-                
-                comparison_viewer.destroyed.connect(lambda: self.main_window.split_window_width())
-                self.main_window.pdf_comparison_viewer = comparison_viewer
-                # Remove existing comparison tab if present
-                for i in range(tab_widget.count()):
-                    if tab_widget.tabText(i) == "PDF Comparison":
-                        tab_widget.removeTab(i)
-                        break
-                # Add new tab
-                tab_index = tab_widget.addTab(comparison_viewer, "PDF Comparison")
-                # Set SVG icon properly
-                icon = QIcon("icons/compare_pdf.svg")
-                tab_widget.setTabIcon(tab_index, icon)                        
-                tab_widget.setCurrentIndex(tab_index)
-                tab_widget.setTabsClosable(True)  # ✅ Enable close button
-                # Ensure tab_widget is in the PDF container layout
-                pdf_layout = layout_manager.pdf_container.layout()
-                if pdf_layout and pdf_layout.indexOf(tab_widget) == -1:
-                    # Clear layout first
-                    while pdf_layout.count():
-                        item = pdf_layout.takeAt(0)
-                        if item.widget() and item.widget() != tab_widget:
-                            item.widget().setParent(None)
-                    pdf_layout.addWidget(tab_widget)
-                # Force visibility and updates
-                tab_widget.show()
-                tab_widget.setVisible(True)
-                comparison_viewer.show()
-                layout_manager.pdf_container.update()
-                layout_manager.pdf_container.repaint()
             else:
-                # H/V mode
-                if not hasattr(pdf_manager, 'pdf_splitter') or pdf_manager.pdf_splitter is None:
-                    if hasattr(layout_manager, '_recreate_pdf_container'):
-                        layout_manager._recreate_pdf_container()
-                splitter = pdf_manager.pdf_splitter
-                if not splitter:
-                    QMessageBox.critical(self.main_window, "Error", "Could not initialize PDF splitter")
-                    return
-                # Remove welcome widget if it exists
-                while splitter.count() > 0:
-                    widget = splitter.widget(0)
-                    widget.setParent(None)
-                # Create new comparison viewer
-                comparison_viewer = PDFComparisonViewerSimplified(self.main_window)
-                
-                comparison_viewer.destroyed.connect(lambda: self.main_window.split_window_width())
-                self.main_window.pdf_comparison_viewer = comparison_viewer
-                # Wrap in tab widget for consistency
-                tab_widget = QTabWidget()
-                tab_widget.addTab(comparison_viewer, "PDF Comparison")
-                tab_widget.setTabsClosable(True)
-                # Add to splitter
-                splitter.addWidget(tab_widget)
+                # Tabbed: replace an existing comparison tab by a fresh one
+                host, idx = pdf_manager.find_tool_tab({"PDF Comparison"})
+                if host is not None:
+                    host.removeTab(idx)
+            comparison_viewer = PDFComparisonViewerSimplified(self.main_window)
+            comparison_viewer.destroyed.connect(lambda: self.main_window.split_window_width())
+            self.main_window.pdf_comparison_viewer = comparison_viewer
+            pdf_manager.add_tool_tab(
+                comparison_viewer, "PDF Comparison", QIcon("icons/compare_pdf.svg"))
             # Ensure the PDF container is visible
             #if hasattr(layout_manager, '_arrange_containers'):
             #    layout_manager._arrange_containers()

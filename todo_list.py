@@ -1575,10 +1575,10 @@ def should_auto_open_todo(main_window=None):
 
 
 def add_todo_tab_to_pdf_viewer(main_window):
-    """Add the todo list tab to the PDF viewer"""
+    """Add the todo list tab to the PDF pane (tabbed, horizontal or vertical layout)"""
     lang = main_window.menu_language
     translations = main_window.translations
-    tr = translations[lang]              
+    tr = translations[lang]
     try:
         if not hasattr(main_window, 'pdf_manager'):
             QMessageBox.warning(main_window, "Warning", "PDF manager not available!")
@@ -1586,89 +1586,21 @@ def add_todo_tab_to_pdf_viewer(main_window):
         if not hasattr(main_window, 'layout_manager'):
             QMessageBox.warning(main_window, "Warning", "Layout manager not available!")
             return
-
-
-        layout_manager = main_window.layout_manager
         pdf_manager = main_window.pdf_manager
-
-        if pdf_manager.pdf_layout_mode != "tabbed":
-            QMessageBox.information(main_window, "Info", 
-                "Todo list tab is only available in tabbed mode.")
-            return
-
-        if not hasattr(pdf_manager, 'pdf_tabs') or pdf_manager.pdf_tabs is None:
-            from PyQt5.QtWidgets import QTabWidget
-            pdf_manager.pdf_tabs = QTabWidget()
-            pdf_manager.pdf_tabs.setTabsClosable(True)
-            if hasattr(pdf_manager, 'close_pdf_tab'):
-                pdf_manager.pdf_tabs.tabCloseRequested.connect(pdf_manager.close_pdf_tab)
-            pdf_layout = layout_manager.pdf_container.layout()
-            if pdf_layout:
-                while pdf_layout.count():
-                    item = pdf_layout.takeAt(0)
-                    if item.widget():
-                        item.widget().setParent(None)
-                pdf_layout.addWidget(pdf_manager.pdf_tabs)
-
-        tab_widget = pdf_manager.pdf_tabs
-
-        # Check if Todo tab already exists
-        possible_labels = {
-            tr["todo_list"] for tr in translations.values()
-        }                        
-            
-        for i in range(tab_widget.count()):
-            if tab_widget.tabText(i) in possible_labels:
-                tab_widget.setCurrentIndex(i)
-                return
-
-        # Create and add todo tab
-        todo_tab = TodoApp(main_window)
+        # Works in tabbed AND horizontal/vertical PDF layouts
+        possible_labels = {t["todo_list"] for t in translations.values()}
         tab_name = tr.get("todo_list", "Todo List")
-        tab_index = tab_widget.addTab(todo_tab, tab_name)    
-        tab_widget.tabBar().setTabData(tab_index, "todo_list")   
-        
-        # ✅ Set SVG icon properly
-        icon = QIcon("icons/todo.svg")
-        tab_widget.setTabIcon(tab_index, icon)        
-        
-
-        # Store reference for theme refresh
+        host, index = pdf_manager.activate_tool_tab(possible_labels)
+        if host is not None:
+            return
+        widget = TodoApp(main_window)
         if not hasattr(main_window, '_todo_tabs'):
             main_window._todo_tabs = []
-        main_window._todo_tabs.append(todo_tab)
-
-        
-        # ADD THIS: Connect tab close to save
-        # def save_on_close(index):
-            # widget = tab_widget.widget(index)
-            # if isinstance(widget, TodoApp):
-                # print("DEBUG: Saving todo on tab close")
-                # widget.save_state()
-        
-        # Disconnect existing and reconnect with save
-        try:
-            tab_widget.tabCloseRequested.disconnect()
-        except:
-            pass
-        
-        def handle_tab_close(index):
-            widget = tab_widget.widget(index)
-            if isinstance(widget, TodoApp):
-                widget.save_state()
-            if hasattr(pdf_manager, 'close_pdf_tab'):
-                pdf_manager.close_pdf_tab(index)
-            else:
-                tab_widget.removeTab(index)
-        
-        tab_widget.tabCloseRequested.connect(handle_tab_close)        
-        
-        tab_widget.setCurrentIndex(tab_index)
-        tab_widget.setTabsClosable(True)
-
-        tab_widget.show()
-
+        main_window._todo_tabs.append(widget)
+        host, index = pdf_manager.add_tool_tab(
+            widget, tab_name, QIcon("icons/todo.svg"), "todo_list",
+            on_close=lambda w: w.save_state())
     except Exception as e:
         QMessageBox.critical(main_window, "Error", f"Failed to add todo tab:\n{str(e)}")
         import traceback
-        traceback.print_exc()        
+        traceback.print_exc()

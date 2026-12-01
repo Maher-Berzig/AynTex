@@ -1657,7 +1657,7 @@ class LatexDocumentWizardWidget(QWidget):
 # Integration function (kept as in original)
 # ----------------------------------------------------------------------
 def add_latex_wizard_tab_to_pdf_viewer(main_window):
-    """Add LaTeX Document Wizard tab to PDF viewer"""
+    """Add LaTeX Document Wizard tab to the PDF pane (tabbed, horizontal or vertical layout)"""
     lang = main_window.menu_language
     translations = main_window.translations
     tr = translations[lang]
@@ -1668,74 +1668,19 @@ def add_latex_wizard_tab_to_pdf_viewer(main_window):
         if not hasattr(main_window, 'layout_manager'):
             QMessageBox.warning(main_window, "Warning", "Layout manager not available!")
             return
-        layout_manager = main_window.layout_manager
         pdf_manager = main_window.pdf_manager
-        if pdf_manager.pdf_layout_mode != "tabbed":
-            QMessageBox.information(main_window, "Info",
-                "LaTeX Document Wizard is only available in tabbed mode. Switch to tabbed mode first.")
+        # Works in tabbed AND horizontal/vertical PDF layouts
+        possible_labels = {t["latex_wizard"] for t in translations.values()}
+        tab_name = tr.get("latex_wizard", "LaTeX Wizard")
+        host, index = pdf_manager.activate_tool_tab(possible_labels)
+        if host is not None:
             return
-        if not hasattr(layout_manager, 'pdf_container') or layout_manager.pdf_container is None:
-            layout_manager._recreate_pdf_container()
-        if not hasattr(pdf_manager, 'pdf_tabs') or pdf_manager.pdf_tabs is None:
-            from PyQt5.QtWidgets import QTabWidget
-            pdf_manager.pdf_tabs = QTabWidget()
-            pdf_manager.pdf_tabs.setTabsClosable(True)
-            if hasattr(pdf_manager, 'close_pdf_tab'):
-                pdf_manager.pdf_tabs.tabCloseRequested.connect(pdf_manager.close_pdf_tab)
-            pdf_layout = layout_manager.pdf_container.layout()
-            if pdf_layout is None:
-                from PyQt5.QtWidgets import QVBoxLayout
-                pdf_layout = QVBoxLayout(layout_manager.pdf_container)
-                layout_manager.pdf_container.setLayout(pdf_layout)
-            while pdf_layout.count():
-                item = pdf_layout.takeAt(0)
-                if item.widget():
-                    widget = item.widget()
-                    widget.setParent(None)
-                    widget.deleteLater()
-            pdf_layout.addWidget(pdf_manager.pdf_tabs)
-        tab_widget = pdf_manager.pdf_tabs
-        if tab_widget is None:
-            QMessageBox.critical(main_window, "Error", "Could not initialize PDF tabs")
-            return
-        tabs_to_remove = ["Welcome", "No Pdfs", "No PDFs", "No PDF"]
-        for i in reversed(range(tab_widget.count())):
-            tab_text = tab_widget.tabText(i)
-            if tab_text in tabs_to_remove:
-                tab_widget.removeTab(i)
-        possible_labels = {tr["latex_wizard"] for tr in translations.values()}
-        existing_index = -1
-        for i in range(tab_widget.count()):
-            if tab_widget.tabText(i) in possible_labels:
-                existing_index = i
-                break
-        if existing_index >= 0:
-            tab_widget.setCurrentIndex(existing_index)
-            return
-        latex_wizard = LatexDocumentWizardWidget(main_window)
+        widget = LatexDocumentWizardWidget(main_window)
         if not hasattr(main_window, '_latex_wizard_tabs'):
             main_window._latex_wizard_tabs = []
-        main_window._latex_wizard_tabs.append(latex_wizard)
-        tab_name = tr.get("latex_wizard", "LaTeX Wizard")
-        tab_index = tab_widget.addTab(latex_wizard, tab_name)
-        tab_widget.tabBar().setTabData(tab_index, "latex_wizard")
-        icon = QIcon("icons/wizard.svg")
-        tab_widget.setTabIcon(tab_index, icon)
-        tab_widget.setCurrentIndex(tab_index)
-        tab_widget.setTabsClosable(True)
-        pdf_layout = layout_manager.pdf_container.layout()
-        if pdf_layout and pdf_layout.indexOf(tab_widget) == -1:
-            while pdf_layout.count():
-                item = pdf_layout.takeAt(0)
-                if item.widget() and item.widget() != tab_widget:
-                    item.widget().setParent(None)
-            pdf_layout.addWidget(tab_widget)
-        tab_widget.setVisible(True)
-        tab_widget.show()
-        latex_wizard.show()
-        layout_manager.pdf_container.update()
-        layout_manager.pdf_container.repaint()
-        main_window.update()
+        main_window._latex_wizard_tabs.append(widget)
+        host, index = pdf_manager.add_tool_tab(
+            widget, tab_name, QIcon("icons/wizard.svg"), "latex_wizard")
     except Exception as e:
         QMessageBox.critical(main_window, "Error", f"Failed to add LaTeX wizard:\n{str(e)}")
         import traceback

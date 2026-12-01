@@ -2685,130 +2685,33 @@ class ToolsTab(QWidget):
 
 # Integration function to add to your PDF manager or main window
 def add_tools_tab_to_pdf_viewer(main_window):
-    """Add the tools tab to the PDF viewer - FIXED to prevent empty tabs"""
+    """Add the tools tab to the PDF pane (tabbed, horizontal or vertical layout)"""
     lang = main_window.menu_language
     translations = main_window.translations
-    tr = translations[lang]    
+    tr = translations[lang]
     try:
         if not hasattr(main_window, 'pdf_manager'):
             QMessageBox.warning(main_window, "Warning", "PDF manager not available!")
             return
-        
         if not hasattr(main_window, 'layout_manager'):
             QMessageBox.warning(main_window, "Warning", "Layout manager not available!")
             return
-        
-        layout_manager = main_window.layout_manager
         pdf_manager = main_window.pdf_manager
-        
-        # Ensure PDF container exists
-        if not hasattr(layout_manager, 'pdf_container') or layout_manager.pdf_container is None:
-            layout_manager._recreate_pdf_container()
-        
-        # For tabbed mode only
-        if pdf_manager.pdf_layout_mode != "tabbed":
-            QMessageBox.information(main_window, "Info", 
-                "Tools tab is only available in tabbed mode. Switch to tabbed mode first.")
+        # Works in tabbed AND horizontal/vertical PDF layouts
+        possible_labels = {t["tools_tab"] for t in translations.values()}
+        tab_name = tr.get("tools_tab", "Accessories")
+        host, index = pdf_manager.activate_tool_tab(possible_labels, tab_name)
+        if host is not None:
+            main_window._pdf_tools_tab_index = index
             return
-        
-        # ✅ Initialize pdf_tabs if needed WITHOUT recreating container
-        if not hasattr(pdf_manager, 'pdf_tabs') or pdf_manager.pdf_tabs is None:
-            #print("DEBUG: Creating pdf_tabs QTabWidget...")
-            from PyQt5.QtWidgets import QTabWidget
-            pdf_manager.pdf_tabs = QTabWidget()
-            pdf_manager.pdf_tabs.setTabsClosable(True)            
-            if hasattr(pdf_manager, 'close_pdf_tab'):
-                pdf_manager.pdf_tabs.tabCloseRequested.connect(pdf_manager.close_pdf_tab)
-            
-            # Add to PDF container layout
-            pdf_layout = layout_manager.pdf_container.layout()
-            if pdf_layout:
-                # Clear existing widgets (welcome tab)
-                while pdf_layout.count():
-                    item = pdf_layout.takeAt(0)
-                    if item.widget():
-                        widget = item.widget()
-                        widget.setParent(None)
-                        widget.deleteLater()
-                # Add the new tab widget
-                pdf_layout.addWidget(pdf_manager.pdf_tabs)
-                #print("DEBUG: Added pdf_tabs to layout")
-        
-        tab_widget = pdf_manager.pdf_tabs
-        
-        if tab_widget is None:
-            QMessageBox.critical(main_window, "Error", "Could not initialize PDF tabs")
-            return
-        
-        # ✅ Remove unwanted tabs (Welcome, No Pdfs, etc.)
-        tabs_to_remove = ["Welcome", "No Pdfs", "No PDFs"]
-        for i in reversed(range(tab_widget.count())):
-            tab_text = tab_widget.tabText(i)
-            if tab_text in tabs_to_remove:
-                tab_widget.removeTab(i)
-                #print(f"DEBUG: Removed '{tab_text}' tab")
-        
-        # ✅ Check if Tools tab already exists and is valid
-        possible_labels = {
-            tr["tools_tab"] for tr in translations.values()
-        }        
-        existing_tools_index = -1
-        for i in range(tab_widget.count()):
-            if tab_widget.tabText(i) in possible_labels:
-                existing_tools_index = i
-                break
-
-        
-        if existing_tools_index >= 0:
-            # Tools tab exists, just switch to it
-            new_name = tr.get("tools_tab", "Accessories")
-            tab_widget.setTabText(existing_tools_index, new_name)            
-            tab_widget.setCurrentIndex(existing_tools_index)
-            main_window._pdf_tools_tab_index = existing_tools_index
-            #print(f"✅ Switched to existing Tools tab at index {existing_tools_index}")
-            return
-        
-        # Create new tools tab
         from tools_tab import ToolsTab
-        tools_tab = ToolsTab(main_window)
-        
-        # Store reference to prevent garbage collection
+        widget = ToolsTab(main_window)
         if not hasattr(main_window, '_tools_tabs'):
             main_window._tools_tabs = []
-        main_window._tools_tabs.append(tools_tab)
-        
-        # Add to tab widget
-        tab_name = tr.get("tools_tab", "Accessories")
-        tab_index = tab_widget.addTab(tools_tab, tab_name)
-        tab_widget.tabBar().setTabData(tab_index, "tools_tab") 
-        
-        main_window._pdf_tools_tab_index = tab_index
-        
-        tab_widget.tabBar().setTabData(tab_index, "tools_tab")
-        
-        # ✅ Set SVG icon properly
-        icon = QIcon("icons/accessories.svg")
-        tab_widget.setTabIcon(tab_index, icon)        
-        
-        tab_widget.setCurrentIndex(tab_index)
-        tab_widget.setTabsClosable(True)
-        
-        # Ensure it's in the layout
-        pdf_layout = layout_manager.pdf_container.layout()
-        if pdf_layout and pdf_layout.indexOf(tab_widget) == -1:            
-            while pdf_layout.count():
-                item = pdf_layout.takeAt(0)
-                if item.widget() and item.widget() != tab_widget:
-                    item.widget().setParent(None)
-            pdf_layout.addWidget(tab_widget)
-        
-        # Force visibility
-        tab_widget.show()
-        tab_widget.setVisible(True)
-        tools_tab.show()
-        layout_manager.pdf_container.update()
-        layout_manager.pdf_container.repaint()
-        
+        main_window._tools_tabs.append(widget)
+        host, index = pdf_manager.add_tool_tab(
+            widget, tab_name, QIcon("icons/accessories.svg"), "tools_tab")
+        main_window._pdf_tools_tab_index = index
     except Exception as e:
         QMessageBox.critical(main_window, "Error", f"Failed to add tools tab:\n{str(e)}")
         import traceback

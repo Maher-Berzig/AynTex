@@ -2186,12 +2186,11 @@ class MainWindow(QMainWindow):
             print(f"❌ Error in _restore_normal_view: {e}")
 
     def is_pdf_comparator_open(self):
-        if hasattr(self, 'pdf_manager') and hasattr(self.pdf_manager, 'pdf_tabs'):
-            tab_widget = self.pdf_manager.pdf_tabs
-            for i in range(tab_widget.count()):
-                if tab_widget.tabText(i) == "PDF Comparison":
-                    return True
-        return False
+        pm = getattr(self, 'pdf_manager', None)
+        if pm is None:
+            return False
+        host, _idx = pm.find_tool_tab({"PDF Comparison"})
+        return host is not None
 
     def set_side_panel_visible(self, visible: bool):
         lang = self.menu_language

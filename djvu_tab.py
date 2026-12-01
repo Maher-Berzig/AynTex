@@ -1942,7 +1942,7 @@ class DjvuTab(QWidget):
 #  Integration helper (unchanged public API)                          #
 # ------------------------------------------------------------------ #
 def add_djvu_tab_to_pdf_viewer(main_window):
-    """Add a DjVu viewer tab to the PDF viewer's tab widget."""
+    """Add a DjVu viewer tab to the PDF pane (tabbed, horizontal or vertical layout)."""
     lang = main_window.menu_language
     translations = main_window.translations
     tr = translations[lang]
@@ -1953,83 +1953,25 @@ def add_djvu_tab_to_pdf_viewer(main_window):
         if not hasattr(main_window, 'layout_manager'):
             QMessageBox.warning(main_window, "Warning", "Layout manager not available!")
             return
-        layout_manager = main_window.layout_manager
+        from PyQt5.QtGui import QIcon
         pdf_manager = main_window.pdf_manager
-        if not hasattr(layout_manager, 'pdf_container') or layout_manager.pdf_container is None:
-            layout_manager._recreate_pdf_container()
-        if pdf_manager.pdf_layout_mode != "tabbed":
-            QMessageBox.information(main_window, "Info",
-                "DjVu viewer tab is only available in tabbed mode. Switch to tabbed mode first.")
+        # Works in tabbed AND horizontal/vertical PDF layouts
+        possible_labels = {t["djvu_tab"] for t in translations.values()}
+        tab_name = tr.get("djvu_tab", "DjVu Viewer")
+        host, index = pdf_manager.activate_tool_tab(possible_labels, tab_name)
+        if host is not None:
+            main_window._djvu_tab_index = index
             return
-        if not hasattr(pdf_manager, 'pdf_tabs') or pdf_manager.pdf_tabs is None:
-            from PyQt5.QtWidgets import QTabWidget
-            pdf_manager.pdf_tabs = QTabWidget()
-            pdf_manager.pdf_tabs.setTabsClosable(True)
-            if hasattr(pdf_manager, 'close_pdf_tab'):
-                pdf_manager.pdf_tabs.tabCloseRequested.connect(pdf_manager.close_pdf_tab)
-            pdf_layout = layout_manager.pdf_container.layout()
-            if pdf_layout:
-                while pdf_layout.count():
-                    item = pdf_layout.takeAt(0)
-                    if item.widget():
-                        widget = item.widget()
-                        widget.setParent(None)
-                        widget.deleteLater()
-                pdf_layout.addWidget(pdf_manager.pdf_tabs)
-        tab_widget = pdf_manager.pdf_tabs
-        if tab_widget is None:
-            QMessageBox.critical(main_window, "Error", "Could not initialize PDF tabs")
-            return
-        unwanted = ["Welcome", "No Pdfs", "No PDFs"]
-        for i in reversed(range(tab_widget.count())):
-            if tab_widget.tabText(i) in unwanted:
-                tab_widget.removeTab(i)
-        possible_labels = {tr["djvu_tab"] for tr in translations.values()}
-        djvu_tab_index = -1
-        for i in range(tab_widget.count()):
-            if tab_widget.tabText(i) in possible_labels:
-                djvu_tab_index = i
-                break
-        if djvu_tab_index >= 0:
-            new_name = tr.get("djvu_tab", "DjVu Viewer")
-            tab_widget.setTabText(djvu_tab_index, new_name)
-            tab_widget.setCurrentIndex(djvu_tab_index)
-            main_window._djvu_tab_index = djvu_tab_index
-            return
-            
         from djvu_tab import DjvuTab
-        djvu_tab = DjvuTab(main_window, main_window=main_window)
-        
-        # After creating djvu_tab = DjvuTab(main_window)
+        widget = DjvuTab(main_window, main_window=main_window)
         if hasattr(main_window, 'menu_djvu_toolbar_toggle_action'):
-            visible = main_window.menu_djvu_toolbar_toggle_action.isChecked()
-            djvu_tab.set_toolbar_visible(visible)        
-        
+            widget.set_toolbar_visible(main_window.menu_djvu_toolbar_toggle_action.isChecked())
         if not hasattr(main_window, '_djvu_tabs'):
             main_window._djvu_tabs = []
-        main_window._djvu_tabs.append(djvu_tab)
-        tab_name = tr.get("djvu_tab", "DjVu Viewer")
-        new_index = tab_widget.addTab(djvu_tab, tab_name)
-        tab_widget.tabBar().setTabData(new_index, "djvu_tab")
-        main_window._djvu_tab_index = new_index
-        tab_widget.tabBar().setTabData(new_index, "tools_tab")
-        from PyQt5.QtGui import QIcon
-        if os.path.exists("icons/djvu.svg"):
-            tab_widget.setTabIcon(new_index, QIcon("icons/djvu.svg"))
-        tab_widget.setCurrentIndex(new_index)
-        tab_widget.setTabsClosable(True)
-        pdf_layout = layout_manager.pdf_container.layout()
-        if pdf_layout and pdf_layout.indexOf(tab_widget) == -1:
-            while pdf_layout.count():
-                item = pdf_layout.takeAt(0)
-                if item.widget() and item.widget() != tab_widget:
-                    item.widget().setParent(None)
-            pdf_layout.addWidget(tab_widget)
-        tab_widget.show()
-        layout_manager.pdf_container.update()
-        djvu_tab.show()
-        layout_manager.pdf_container.update()
-        layout_manager.pdf_container.repaint()
+        main_window._djvu_tabs.append(widget)
+        host, index = pdf_manager.add_tool_tab(
+            widget, tab_name, QIcon("icons/djvu.svg"), "djvu_tab")
+        main_window._djvu_tab_index = index
     except Exception as e:
         QMessageBox.critical(main_window, "Error", f"Failed to add DjVu viewer tab:\n{str(e)}")
         import traceback

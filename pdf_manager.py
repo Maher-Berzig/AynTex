@@ -1576,6 +1576,7 @@ class PDFManager:
 
             tab_name = self.pdf_tabs.tabText(index)
             widget = self.pdf_tabs.widget(index)
+            self._run_tool_close_hook(widget)
 
             # Tool tabs list
             tool_tabs = ["Latex Wizard", "AI Assistant", "Tools", "TikZ Plotter",
@@ -1695,6 +1696,12 @@ class PDFManager:
             if not wrapper:
                 return False
 
+            # Tool panes (Tools menu): run the close hook, remember the title
+            hv_title = ""
+            if isinstance(wrapper, QTabWidget) and wrapper.count() > 0:
+                hv_title = wrapper.tabText(0)
+                self._run_tool_close_hook(wrapper.widget(0))
+
             # Find the PDF path for this wrapper
             pdf_path_to_close = None
             for pdf_path, data in list(self.pdf_files.items()):
@@ -1727,6 +1734,9 @@ class PDFManager:
             # Remove from splitter
             wrapper.setParent(None)
             wrapper.deleteLater()
+
+            if hv_title == "PDF Comparison":
+                self._restore_after_pdf_comparison()
 
             lm = getattr(self.main_window, 'layout_manager', None)
             remaining_items = lm.get_pdf_pane_item_count() if lm is not None else len(self.pdf_files)
@@ -2078,6 +2088,189 @@ class PDFManager:
                 self.pdf_tabs.setTabsClosable(True)
         
 
+
+
+    # ------------------------------------------------------------------
+    # Tool tabs (Tools menu): tabbed AND horizontal / vertical layouts
+    # ------------------------------------------------------------------
+    _TOOL_PLACEHOLDER_TITLES = ("Welcome", "PDF Viewer", "No PDFs", "No Pdfs", "No PDF")
+
+    def _tool_hosts(self):
+        """Every QTabWidget that currently holds items of the PDF pane.
+
+        Tabbed mode: the single pdf_tabs widget.
+        H/V mode: one QTabWidget per item, each a child of the splitter.
+        """
+        hosts = []
+        try:
+            if self.pdf_layout_mode == "tabbed":
+                if isinstance(self.pdf_tabs, QTabWidget):
+                    hosts.append(self.pdf_tabs)
+            elif self.pdf_splitter is not None:
+                for i in range(self.pdf_splitter.count()):
+                    pane = self.pdf_splitter.widget(i)
+                    if isinstance(pane, QTabWidget):
+                        hosts.append(pane)
+                    elif pane is not None:
+                        hosts.extend(pane.findChildren(
+                            QTabWidget, options=Qt.FindDirectChildrenOnly))
+        except RuntimeError:
+            pass
+        return hosts
+
+    def find_tool_tab(self, labels):
+        """Return (tab_widget, index) of the first tab whose title is in *labels*."""
+        labels = set(labels)
+        for host in self._tool_hosts():
+            try:
+                for i in range(host.count()):
+                    if host.tabText(i) in labels:
+                        return host, i
+            except RuntimeError:
+                continue
+        return None, -1
+
+    def activate_tool_tab(self, labels, new_title=None):
+        """If a tool with one of *labels* is already open, show it.
+
+        Returns (tab_widget, index), or (None, -1) when it is not open.
+        """
+        host, index = self.find_tool_tab(labels)
+        if host is None:
+            return None, -1
+        if new_title:
+            host.setTabText(index, new_title)
+        host.setCurrentIndex(index)
+        w = host.widget(index)
+        if w is not None:
+            w.setFocus()
+        return host, index
+
+    def _remove_tool_placeholders(self):
+        """Remove Welcome / "No PDFs" placeholders before a tool is added."""
+        ph = self._TOOL_PLACEHOLDER_TITLES
+        try:
+            if self.pdf_layout_mode == "tabbed":
+                if isinstance(self.pdf_tabs, QTabWidget):
+                    for i in reversed(range(self.pdf_tabs.count())):
+                        if self.pdf_tabs.tabText(i) in ph:
+                            self.pdf_tabs.removeTab(i)
+            elif self.pdf_splitter is not None:
+                removed = False
+                for i in reversed(range(self.pdf_splitter.count())):
+                    pane = self.pdf_splitter.widget(i)
+                    if not isinstance(pane, QTabWidget) or pane.count() == 0:
+                        continue
+                    if all(pane.tabText(j) in ph for j in range(pane.count())):
+                        pane.setParent(None)
+                        pane.deleteLater()
+                        removed = True
+                if removed:
+                    self.pdf_tabs = []
+        except RuntimeError:
+            pass
+
+    def add_tool_tab(self, widget, title, icon=None, tab_data=None,
+                     tooltip=None, on_close=None):
+        """Add a tool widget to the PDF pane, honouring the current layout.
+
+        * tabbed     -> a new tab of pdf_tabs
+        * horizontal -> a new pane (one-tab QTabWidget) in the splitter
+        * vertical      (same, splitter is vertical)
+
+        *on_close*, if given, is called with the widget just before the tool
+        is closed (e.g. to save its state).
+        Returns (tab_widget, index).
+        """
+        lm = getattr(self.main_window, 'layout_manager', None)
+        if lm is None:
+            raise RuntimeError("Layout manager not available")
+        if getattr(lm, 'pdf_container', None) is None:
+            lm._recreate_pdf_container()
+        self._remove_tool_placeholders()
+        if on_close is not None:
+            widget._on_tool_close = on_close
+        pdf_layout = lm.pdf_container.layout()
+
+        if self.pdf_layout_mode == "tabbed":
+            host = self.pdf_tabs
+            if not isinstance(host, QTabWidget):
+                host = QTabWidget()
+                host.setTabsClosable(True)
+                host.tabCloseRequested.connect(self.close_pdf_tab)
+                self.pdf_tabs = host
+                if pdf_layout is not None:
+                    while pdf_layout.count():
+                        item = pdf_layout.takeAt(0)
+                        if item.widget():
+                            item.widget().setParent(None)
+                            item.widget().deleteLater()
+                    pdf_layout.addWidget(host)
+            index = host.addTab(widget, title)
+            host.setTabsClosable(True)
+            host.setCurrentIndex(index)
+            container = host
+        else:
+            splitter = self.pdf_splitter
+            if splitter is None:
+                lm._recreate_pdf_container()
+                self._remove_tool_placeholders()
+                splitter = self.pdf_splitter
+            if splitter is None:
+                raise RuntimeError("PDF splitter not available")
+            host = QTabWidget()
+            host.setTabsClosable(True)
+            host.tabCloseRequested.connect(self.close_pdf_tab_by_signal)
+            host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+            host.setMinimumSize(0, 0)
+            index = host.addTab(widget, title)
+            splitter.addWidget(host)
+            n = splitter.count()
+            total = sum(splitter.sizes()) or 600
+            splitter.setSizes([max(1, total // n)] * n)
+            container = splitter
+
+        if icon is not None and not icon.isNull():
+            host.setTabIcon(index, icon)
+        if tab_data is not None:
+            host.tabBar().setTabData(index, tab_data)
+        if tooltip:
+            host.setTabToolTip(index, tooltip)
+
+        # make sure the pane (tab widget / splitter) is inside the PDF container
+        if pdf_layout is not None and pdf_layout.indexOf(container) == -1:
+            while pdf_layout.count():
+                item = pdf_layout.takeAt(0)
+                if item.widget() and item.widget() is not container:
+                    item.widget().setParent(None)
+            pdf_layout.addWidget(container)
+
+        container.show()
+        host.show()
+        widget.show()
+        lm.pdf_container.update()
+
+        tcm = getattr(self.main_window, 'tab_context_menu', None)
+        if tcm is not None:
+            tcm.reinstall_pdf()
+        if self.pdf_layout_mode != "tabbed" and hasattr(lm, 'refresh_pdf_pane_geometry'):
+            QTimer.singleShot(0, lm.refresh_pdf_pane_geometry)
+        return host, index
+
+    @staticmethod
+    def _run_tool_close_hook(widget):
+        cb = getattr(widget, '_on_tool_close', None) if widget is not None else None
+        if callable(cb):
+            try:
+                cb(widget)
+            except Exception as e:
+                print(f"Tool close hook failed: {e}")
+
+    def _restore_after_pdf_comparison(self):
+        if getattr(self.main_window, '_pdf_expanded', False):
+            self.main_window.toggle_pdf_expand_width()
+        if hasattr(self.main_window, 'output_tabs_visible') and not self.main_window.output_tabs_visible:
+            self.main_window.toggle_output_tabs()
 
 
     def _create_pdf_welcome_action_item(self, icons_manager, icon_name, text, shortcut, callback):
