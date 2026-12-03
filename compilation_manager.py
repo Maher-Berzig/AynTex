@@ -1113,7 +1113,7 @@ class CompilationManager(QObject):
             self.compilation_timeout_timer.timeout.connect(self.on_compilation_timeout)
         
         # Set timeout (adjust as needed - 120 seconds for complex documents)
-        self.compilation_timeout_ms = 120000  # 2 minutes
+        self.compilation_timeout_ms = 180000  # 3 minutes
         self.compilation_timeout_timer.start(self.compilation_timeout_ms)
         
         # Track last output time to detect hanging
@@ -1121,39 +1121,60 @@ class CompilationManager(QObject):
         self.last_output_time.start()
 
     def on_compilation_timeout(self):
-        """Handle compilation timeout"""
-        #print("Compilation timeout triggered")
-        
-        if hasattr(self, 'process') and self.process and self.process.state() == QProcess.Running:
-            #print("Killing hung compilation process")
-            self.process.kill()
-            
-            error_msg = "Compilation timed out - process was killed.\n"
-            error_msg += "This usually indicates:\n"
-            error_msg += "• LaTeX is waiting for user input due to errors\n"
-            error_msg += "• Missing files or packages\n"
-            error_msg += "• Document has syntax errors\n\n"
-            error_msg += "Check your document for errors and ensure all required files exist."
-            
+        """Compilation is taking long: let the user abort or keep waiting.
+
+        "Continue" re-arms the timer with the same interval, so this prompt
+        appears again after another full interval.
+        """
+        # The timer repeats; stop it while the (modal) dialog is open
+        if hasattr(self, 'compilation_timeout_timer'):
+            self.compilation_timeout_timer.stop()
+        if getattr(self, '_timeout_prompt_open', False):
+            return
+
+        proc = getattr(self, 'process', None)
+        if not (proc and proc.state() == QProcess.Running):
+            self.cleanup_process_with_timeout()
+            return
+
+        minutes = self.compilation_timeout_ms / 60000.0
+        box = QMessageBox(self.main_window)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("Compilation Taking Long")
+        box.setText(
+            f"The compilation has been running for another {minutes:g} minute(s).\n\n"
+            "This can be normal for large documents, but it may also mean LaTeX "
+            "is waiting for input because of errors.\n\n"
+            "Do you want to continue waiting or abort the compilation?"
+        )
+        continue_btn = box.addButton("Continue", QMessageBox.AcceptRole)
+        abort_btn = box.addButton("Abort", QMessageBox.DestructiveRole)
+        box.setDefaultButton(continue_btn)
+        box.setEscapeButton(continue_btn)
+
+        self._timeout_prompt_open = True
+        try:
+            box.exec_()
+        finally:
+            self._timeout_prompt_open = False
+        aborted = box.clickedButton() is abort_btn
+
+        # The compilation may have finished while the dialog was open
+        proc = getattr(self, 'process', None)
+        still_running = bool(proc and proc.state() == QProcess.Running)
+
+        if not aborted:
+            if still_running and getattr(self, '_compilation_in_progress', True):
+                self.compilation_timeout_timer.start(self.compilation_timeout_ms)
+                self.main_window.update_status_bar("Compilation still running...")
+            return
+
+        if still_running:
+            error_msg = "Compilation was aborted by the user after a long run.\n"
             if hasattr(self.main_window, 'errors_text'):
                 self.main_window.errors_text.append(f"ERROR: {error_msg}")
-            
-            self.main_window.update_status_bar("Compilation timed out and was stopped")
-            
-            # Show user-friendly message
-            QMessageBox.warning(
-                self.main_window,
-                "Compilation Timeout",
-                "Compilation was stopped due to timeout.\n\n"
-                "This usually happens when LaTeX encounters errors and waits for input.\n"
-                "Please check your document for:\n"
-                "• Syntax errors\n"
-                "• Missing files or images\n"
-                "• Missing packages\n\n"
-                "Check the Errors tab for details."
-            )
-        
-        self.cleanup_process_with_timeout()
+            self.main_window.update_status_bar("Compilation aborted")
+            self.cleanup_process_with_timeout()
 
     def read_stdout_with_timeout_check(self):
         """Enhanced stdout reader with hang detection"""
