@@ -817,6 +817,11 @@ class MenuManager:
             if hasattr(self.main_window, 'config_manager'):
                 self.main_window.config_manager.clear_recent_files()
             self.update_recent_files_menu()
+            # Also clear the contents of the Output / Errors tabs
+            for _name in ('output_text', 'errors_text'):
+                _w = getattr(self.main_window, _name, None)
+                if _w is not None:
+                    _w.clear()
             # Refresh the editor welcome page immediately if it is currently showing
             # (welcome page is visible only when no editor files are open)
             em = self.main_window.editor_manager
