@@ -911,6 +911,21 @@ def _apply_tooltip_palette(app, theme_name: str):
     app.setPalette(palette)
 
     
+def _apply_selection_palette(app):
+    """Make selected text look the same whether or not the widget has focus.
+
+    By default Qt draws selections in an editor that is not the active/focused
+    widget with the (gray) *Inactive* highlight color, so a match found by
+    Find/Replace becomes almost invisible while the dialog or the PDF viewer
+    has the focus. Copy the Active highlight colors to the Inactive group.
+    """
+    from PyQt5.QtGui import QPalette
+    pal = app.palette()
+    for role in (QPalette.Highlight, QPalette.HighlightedText):
+        pal.setBrush(QPalette.Inactive, role, pal.brush(QPalette.Active, role))
+    app.setPalette(pal)
+
+
 def apply_theme(app, theme_name: str) -> bool:
     global _current_theme
     app.setStyleSheet("")
@@ -947,5 +962,6 @@ def apply_theme(app, theme_name: str) -> bool:
     if _rtl_menu_active:
         base_qss += _RTL_MENU_QSS
 
+    _apply_selection_palette(app)
     app.setStyleSheet(base_qss)
     return True    
