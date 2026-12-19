@@ -28,7 +28,66 @@ import fitz
 from icons_manager import IconsManager
 
 
-def fitz_pixmap_to_qpixmap(pix):
+def pdf_dark_mode_active():
+    """True when pages should be *displayed* inverted (Dark / Midnight themes).
+
+    Display only: the PDF file itself is never modified.
+    """
+    try:
+        from style_manager import is_dark_theme
+        return is_dark_theme()
+    except Exception:
+        return False
+
+
+def _themed_dark_qimage(pix, img_format):
+    """Dark display of a rendered page that keeps colors.
+
+    Only the neutral (black / white / gray) pixels are remapped: white becomes
+    the theme's editor background and black the theme's editor text color,
+    with grays in between (so anti-aliased text stays smooth). Pixels that
+    have real color (figures, highlights, colored text) are left untouched.
+    The PDF file itself is never modified. Returns None if numpy is missing.
+    """
+    try:
+        import numpy as np
+        from style_manager import get_pdf_dark_colors
+        bg, fg = get_pdf_dark_colors()
+        w, h, n = pix.width, pix.height, pix.n
+        data = np.frombuffer(pix.samples, dtype=np.uint8)
+        data = data.reshape(h, pix.stride)[:, :w * n].reshape(h, w, n)
+        out = np.empty((h, w, n), dtype=np.uint8)
+        bg_a = np.array(bg, dtype=np.float32)
+        fg_a = np.array(fg, dtype=np.float32)
+        S0, S1 = 14.0, 56.0   # saturation range over which color is kept
+        band = 256            # process in row bands to limit peak memory
+        for y0 in range(0, h, band):
+            rgb = data[y0:y0 + band, :, :3].astype(np.float32)
+            mx = rgb.max(axis=2)
+            mn = rgb.min(axis=2)
+            colored = np.clip((mx - mn - S0) / (S1 - S0), 0.0, 1.0)[..., None]
+            lum = (rgb.mean(axis=2) / 255.0)[..., None]
+            neutral = fg_a + (bg_a - fg_a) * lum   # black -> fg, white -> bg
+            # Colored pixels: near-white ones (the anti-aliased fringe of
+            # colored text on white paper) would show up as a bright halo on
+            # a dark background, so the white part of those pixels is
+            # replaced by the theme background. Strongly colored pixels
+            # (t small) are untouched.
+            t = mn / 255.0
+            k = np.clip((t - 0.5) / 0.4, 0.0, 1.0)
+            rc = np.clip(rgb - (k * t)[..., None] * (255.0 - bg_a), 0.0, 255.0)
+            res = neutral * (1.0 - colored) + rc * colored
+            out[y0:y0 + band, :, :3] = np.clip(res + 0.5, 0, 255).astype(np.uint8)
+        if n == 4:
+            out[:, :, 3] = data[:, :, 3]
+        img = QImage(out.data, w, h, w * n, img_format)
+        # detach from the numpy buffer before it goes out of scope
+        return img.copy()
+    except Exception:
+        return None
+
+
+def fitz_pixmap_to_qpixmap(pix, dark=False):
     """Convert a fitz (PyMuPDF) Pixmap to a QPixmap without going through
     Qt's PPM image-format decoder.
 
@@ -65,6 +124,14 @@ def fitz_pixmap_to_qpixmap(pix):
         img_format = QImage.Format_RGB888
 
     img = QImage(pix.samples, pix.width, pix.height, pix.stride, img_format)
+    if dark and not img.isNull():
+        themed = _themed_dark_qimage(pix, img_format)
+        if themed is not None:
+            img = themed
+        else:
+            # numpy unavailable: plain inversion of the rendered page
+            # (alpha is kept). invertPixels() detaches from the sample buffer.
+            img.invertPixels(QImage.InvertRgb)
     if img.isNull():
         # Surface the actual numbers Qt choked on instead of leaving this
         # a mystery - a normal page at zoom=1 should be a few MB at most,
@@ -4512,6 +4579,24 @@ class PDFViewer(QWidget):
             pass  # Silently ignore errors
             
 
+    def refresh_for_theme(self):
+        """Re-render the pages after a Dark/Midnight <-> other theme change,
+        keeping the current scroll position."""
+        try:
+            sb = self.scroll_area.verticalScrollBar()
+            hb = self.scroll_area.horizontalScrollBar()
+            v, h = sb.value(), hb.value()
+            self.render_all_pages()
+            def _restore():
+                try:
+                    sb.setValue(v)
+                    hb.setValue(h)
+                except RuntimeError:
+                    pass
+            QTimer.singleShot(0, _restore)
+        except Exception as e:
+            print(f"Theme refresh of PDF viewer failed: {e}")
+
     def render_all_pages(self):
         """Render all PDF pages, optionally in a grid layout"""
         if not self.is_valid:
@@ -4603,7 +4688,7 @@ class PDFViewer(QWidget):
                             self.zoom_factor = 2.0
                         mat = fitz.Matrix(self.zoom_factor, self.zoom_factor)
                         pix = page.get_pixmap(matrix=mat)
-                        qpixmap = fitz_pixmap_to_qpixmap(pix)
+                        qpixmap = fitz_pixmap_to_qpixmap(pix, dark=pdf_dark_mode_active())
                         pix = None  # drop the fitz Pixmap the instant we're
                                     # done with it - it holds its own
                                     # separate copy of the raw pixel data
@@ -4619,7 +4704,7 @@ class PDFViewer(QWidget):
                             retry_zoom = max(self.zoom_factor / 2.0, 0.25)
                             retry_mat = fitz.Matrix(retry_zoom, retry_zoom)
                             retry_pix = page.get_pixmap(matrix=retry_mat)
-                            qpixmap = fitz_pixmap_to_qpixmap(retry_pix)
+                            qpixmap = fitz_pixmap_to_qpixmap(retry_pix, dark=pdf_dark_mode_active())
                             retry_pix = None
                             if qpixmap is None:
                                 print(f"❌ Failed to render page {page_num} to a "
@@ -7330,7 +7415,7 @@ class SelectablePageLabel(QLabel):
                 pix = page.get_pixmap(matrix=zoom_matrix, clip=pdf_clip_rect)
                 
                 # Convert to QPixmap
-                high_res_pixmap = fitz_pixmap_to_qpixmap(pix)
+                high_res_pixmap = fitz_pixmap_to_qpixmap(pix, dark=pdf_dark_mode_active())
                 if high_res_pixmap is None:
                     high_res_pixmap = QPixmap()
                 

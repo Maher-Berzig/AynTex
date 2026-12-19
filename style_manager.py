@@ -911,6 +911,47 @@ def _apply_tooltip_palette(app, theme_name: str):
     app.setPalette(palette)
 
     
+def is_dark_theme() -> bool:
+    """True for the themes in which PDF pages are displayed inverted."""
+    return _current_theme in ("dark", "midnight")
+
+
+def get_pdf_dark_colors():
+    """(background, text) RGB tuples used to draw PDF pages in dark themes.
+
+    They match the editor's background / text color of the current theme.
+    """
+    colors = {
+        "midnight": ("#0d1117", "#c9d1d9"),
+        "dark":     ("#19232D", "#DFE1E2"),   # qdarkstyle DarkPalette editor colors
+    }
+    bg, fg = colors.get(_current_theme, colors["midnight"])
+    def rgb(h):
+        h = h.lstrip("#")
+        return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return rgb(bg), rgb(fg)
+
+
+_pdf_theme_shown = ""
+
+
+def _refresh_pdf_viewers_if_needed():
+    """Re-render open PDF viewers when the PDF display theme changed
+    (normal <-> dark, or Dark <-> Midnight, which use different colors)."""
+    global _pdf_theme_shown
+    key = _current_theme if is_dark_theme() else ""
+    if key == _pdf_theme_shown:
+        return
+    _pdf_theme_shown = key
+    try:
+        from PyQt5.QtWidgets import QApplication
+        for w in QApplication.allWidgets():
+            if w.__class__.__name__ == "PDFViewer" and hasattr(w, "refresh_for_theme"):
+                w.refresh_for_theme()
+    except Exception as e:
+        print(f"PDF viewer theme refresh failed: {e}")
+
+
 def _apply_selection_palette(app):
     """Make selected text look the same whether or not the widget has focus.
 
@@ -964,4 +1005,8 @@ def apply_theme(app, theme_name: str) -> bool:
 
     _apply_selection_palette(app)
     app.setStyleSheet(base_qss)
-    return True    
+    # Open PDFs must be re-rendered when switching to/from a dark theme
+    from PyQt5.QtCore import QTimer
+    QTimer.singleShot(0, _refresh_pdf_viewers_if_needed)
+    return True
+    
