@@ -932,6 +932,12 @@ def get_pdf_dark_colors():
     return rgb(bg), rgb(fg)
 
 
+def get_pdf_gap_color():
+    """Color of the area around / between PDF pages in the dark themes
+    (lighter than the page color so that the page edges are visible)."""
+    return {"midnight": "#3d444d", "dark": "#4c5a66"}.get(_current_theme, "#3d444d")
+
+
 _pdf_theme_shown = ""
 
 

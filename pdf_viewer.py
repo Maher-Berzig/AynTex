@@ -1035,6 +1035,7 @@ class PDFViewer(QWidget):
         self.content_layout.addWidget(self.no_pdf_label)
 
         self.scroll_area.setWidget(self.content_widget)
+        self._apply_pdf_canvas_color()
         # Add scroll area with stretch factor to make it expand
         layout.addWidget(self.scroll_area, 1)  # Stretch factor of 1
 
@@ -4579,10 +4580,31 @@ class PDFViewer(QWidget):
             pass  # Silently ignore errors
             
 
+    def _apply_pdf_canvas_color(self):
+        """Color of the area around / between the pages.
+
+        In the dark themes the pages are drawn in the editor's background
+        color, so the gaps between them would be invisible: give the canvas a
+        lighter shade there. Other themes keep their normal look.
+        """
+        cw = self.content_widget
+        try:
+            if pdf_dark_mode_active():
+                from style_manager import get_pdf_gap_color
+                cw.setObjectName("pdfCanvas")
+                cw.setAttribute(Qt.WA_StyledBackground, True)
+                cw.setStyleSheet(
+                    "#pdfCanvas { background-color: %s; }" % get_pdf_gap_color())
+            elif cw.styleSheet():
+                cw.setStyleSheet("")
+        except RuntimeError:
+            pass
+
     def refresh_for_theme(self):
         """Re-render the pages after a Dark/Midnight <-> other theme change,
         keeping the current scroll position."""
         try:
+            self._apply_pdf_canvas_color()
             sb = self.scroll_area.verticalScrollBar()
             hb = self.scroll_area.horizontalScrollBar()
             v, h = sb.value(), hb.value()
