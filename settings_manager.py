@@ -685,7 +685,29 @@ class SettingsDialog(QDialog):
         self.backmatter_command_text.setText(
             bm_cmd or self.default_backmatter_commands.get(bm, ''))
 
+    def _browse_external_pdf_viewer(self):
+        """Let the user pick the application used to open PDFs externally."""
+        from PyQt5.QtWidgets import QFileDialog
+        import sys
+        start = self.external_pdf_edit.text().strip()
+        if not start or not os.path.exists(start):
+            if sys.platform == 'win32':
+                start = os.environ.get('ProgramFiles', 'C:\\')
+            elif sys.platform == 'darwin':
+                start = '/Applications'
+            else:
+                start = '/usr/bin'
+        flt = "Applications (*.exe);;All files (*)" if sys.platform == 'win32' else "All files (*)"
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Choose the external PDF viewer", start, flt)
+        if path:
+            self.external_pdf_edit.setText(os.path.normpath(path))
+
     def _load_layout_settings(self):
+        if getattr(self, 'external_pdf_edit', None) is not None and \
+                hasattr(self.main_window, 'config_manager'):
+            self.external_pdf_edit.setText(
+                self.main_window.config_manager.get_external_pdf_viewer())
         if self.switch_combo and hasattr(self.main_window, 'layout_manager'):
             layout = getattr(self.main_window.layout_manager, 'current_layout', 'editor_left')
             self.switch_combo.setCurrentText(layout)
@@ -2349,6 +2371,27 @@ Status text: Ready | Editor Layout | No files | LTR | English""")
         pdf_layout.addWidget(pdf_label, 0, 0)
         pdf_layout.addWidget(self.pdf_layout_combo, 0, 1)
 
+        # External PDF viewer ("Open in External PDF Viewer")
+        ext_label = QLabel(tr.get("layout_external_pdf_viewer", "External PDF viewer:"))
+        self.external_pdf_edit = QLineEdit()
+        self.external_pdf_edit.setPlaceholderText(
+            tr.get("layout_external_pdf_default", "System default"))
+        self.external_pdf_edit.setToolTip(tr.get(
+            "layout_external_pdf_tip",
+            "Application used by \"Open in External PDF Viewer\". Empty = system default viewer."))
+        ext_browse_btn = QPushButton(tr.get("layout_external_pdf_browse", "Browse..."))
+        ext_browse_btn.clicked.connect(self._browse_external_pdf_viewer)
+        ext_default_btn = QPushButton(tr.get("layout_external_pdf_reset", "System default"))
+        ext_default_btn.setToolTip(tr.get(
+            "layout_external_pdf_reset_tip", "Use the system's default PDF viewer"))
+        ext_default_btn.clicked.connect(lambda: self.external_pdf_edit.clear())
+        ext_row = QHBoxLayout()
+        ext_row.addWidget(self.external_pdf_edit, 1)
+        ext_row.addWidget(ext_browse_btn)
+        ext_row.addWidget(ext_default_btn)
+        pdf_layout.addWidget(ext_label, 1, 0)
+        pdf_layout.addLayout(ext_row, 1, 1)
+
         layout.addWidget(pdf_group)
 
         # Recent Files Group
@@ -3280,6 +3323,10 @@ Status text: Ready | Editor Layout | No files | LTR | English""")
                 # Save layout settings
                 for key, value in layout_settings.items():
                     config_mgr.set_config_value('layout', key, str(value))
+
+                # External PDF viewer ('' = system default)
+                if getattr(self, 'external_pdf_edit', None) is not None:
+                    config_mgr.set_external_pdf_viewer(self.external_pdf_edit.text())
                 
 
             

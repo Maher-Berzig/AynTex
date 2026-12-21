@@ -28,6 +28,44 @@ import fitz
 from icons_manager import IconsManager
 
 
+def open_pdf_externally(main_window, path):
+    """Open *path* in the user-chosen external PDF viewer (Settings > Layout >
+    PDF Layout, stored in the INI file), or in the system default viewer.
+
+    Returns a short status message for the status bar.
+    """
+    import sys
+    viewer = ""
+    note = ""
+    cm = getattr(main_window, 'config_manager', None)
+    if cm is not None:
+        try:
+            viewer = cm.get_external_pdf_viewer()
+        except Exception:
+            viewer = ""
+    name = os.path.basename(path)
+    if viewer:
+        if os.path.exists(viewer):
+            try:
+                if sys.platform == 'darwin' and viewer.lower().endswith('.app'):
+                    subprocess.Popen(['open', '-a', viewer, path])
+                else:
+                    subprocess.Popen([viewer, path])
+                return f"Opened {name} in {os.path.splitext(os.path.basename(viewer))[0]}"
+            except Exception as e:
+                print(f"Custom PDF viewer failed ({viewer}): {e}")
+                note = " (custom viewer failed, used system default)"
+        else:
+            note = " (custom viewer not found, used system default)"
+    if os.name == 'nt':
+        os.startfile(path)
+    elif sys.platform == 'darwin':
+        subprocess.run(['open', path])
+    else:
+        subprocess.run(['xdg-open', path])
+    return f"Opened {name} in default viewer{note}"
+
+
 def pdf_dark_mode_active():
     """True when pages should be *displayed* inverted (Dark / Midnight themes).
 
@@ -6384,24 +6422,16 @@ class PDFViewer(QWidget):
             from PyQt5.QtWidgets import QMessageBox
             QMessageBox.warning(self.window(), "Print Error",  f"Could not open PDF for printing: {e}")
     def open_in_external_viewer(self):
-        """Open the current PDF file in the system's default PDF viewer"""
+        """Open the current PDF file in the external PDF viewer chosen in the settings
+        (or the system's default PDF viewer)"""
         if not self.current_pdf_path or not os.path.exists(self.current_pdf_path):
             if hasattr(self.main_window, 'statusBar'):
                 self.main_window.statusBar().showMessage("No PDF file to open", 2000)
             return
         
         try:
-            if os.name == 'nt':  # Windows
-                os.startfile(self.current_pdf_path)
-                status_msg = f"Opened {os.path.basename(self.current_pdf_path)} in default viewer"
-            elif os.name == 'posix':  # macOS and Linux
-                if os.uname().sysname == 'Darwin':  # macOS
-                    subprocess.run(['open', self.current_pdf_path])
-                    status_msg = f"Opened {os.path.basename(self.current_pdf_path)} in default viewer"
-                else:  # Linux
-                    subprocess.run(['xdg-open', self.current_pdf_path])
-                    status_msg = f"Opened {os.path.basename(self.current_pdf_path)} in default viewer"
-            
+            status_msg = open_pdf_externally(self.main_window, self.current_pdf_path)
+
             # Update status bar
             if hasattr(self.main_window, 'statusBar'):
                 self.main_window.statusBar().showMessage(status_msg, 3000)

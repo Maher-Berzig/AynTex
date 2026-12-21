@@ -1234,6 +1234,18 @@ class ConfigManager:
             print(f"Error getting config value [{section}][{key}]: {e}")
             return default_value
     
+    def get_external_pdf_viewer(self):
+        """Path of the user-chosen external PDF viewer ('' = system default).
+
+        Stored in the INI file ([layout] external_pdf_viewer), so it is
+        restored on every start-up.
+        """
+        return (self.get_config_value('layout', 'external_pdf_viewer', '') or '').strip()
+
+    def set_external_pdf_viewer(self, path):
+        """Remember the external PDF viewer ('' = system default)."""
+        self.set_config_value('layout', 'external_pdf_viewer', (path or '').strip())
+
     def set_config_value(self, section, key, value):
         """Set config value with proper error handling"""
         try:

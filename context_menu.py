@@ -1230,7 +1230,7 @@ class TabContextMenu:
 
         open_external_act = QAction("Open in External Viewer", menu)
         open_external_act.setEnabled(bool(pdf_path) and os.path.exists(str(pdf_path)))
-        open_external_act.triggered.connect(lambda: self._open_external(pdf_path))
+        open_external_act.triggered.connect(lambda: self._open_pdf_external(pdf_path))
         menu.addAction(open_external_act)
 
         menu.addSeparator()
@@ -1692,6 +1692,19 @@ class TabContextMenu:
                 except Exception:
                     pass
             subprocess.Popen(['xdg-open', folder])
+
+    def _open_pdf_external(self, path):
+        """Open a PDF in the viewer chosen in Settings > Layout > PDF Layout."""
+        if not path:
+            return
+        try:
+            from pdf_viewer import open_pdf_externally
+            msg = open_pdf_externally(self.main_window, path)
+            if hasattr(self.main_window, 'statusBar'):
+                self.main_window.statusBar().showMessage(msg, 3000)
+        except Exception as e:
+            print(f"Open PDF externally failed: {e}")
+            self._open_external(path)
 
     @staticmethod
     def _open_external(path):
