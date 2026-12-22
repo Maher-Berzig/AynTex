@@ -78,44 +78,78 @@ def pdf_dark_mode_active():
         return False
 
 
+_DARK_LUT_CACHE = {}
+
+
+def _dark_luts(bg, fg):
+    """Lookup tables for the themed dark conversion (cached per theme)."""
+    import numpy as np
+    key = (tuple(bg), tuple(fg))
+    luts = _DARK_LUT_CACHE.get(key)
+    if luts is None:
+        S0, S1 = 14.0, 56.0               # saturation range where color is kept
+        v = np.arange(256, dtype=np.float32)
+        weight = np.clip((v - S0) / (S1 - S0), 0.0, 1.0)            # by (max-min)
+        weight8 = np.round(weight * 255).astype(np.uint8)
+        t = v / 255.0
+        k = np.clip((t - 0.5) / 0.4, 0.0, 1.0)                      # by min channel
+        neutral = []   # per channel: gray level -> themed gray
+        sub = []       # per channel: min channel -> amount of "white" to remove
+        for c in range(3):
+            neutral.append(np.round(fg[c] + (bg[c] - fg[c]) * t).astype(np.uint8))
+            sub.append(np.round(k * t * (255.0 - bg[c])).astype(np.uint8))
+        luts = (weight8, neutral, sub)
+        _DARK_LUT_CACHE.clear()
+        _DARK_LUT_CACHE[key] = luts
+    return luts
+
+
 def _themed_dark_qimage(pix, img_format):
     """Dark display of a rendered page that keeps colors.
 
     Only the neutral (black / white / gray) pixels are remapped: white becomes
     the theme's editor background and black the theme's editor text color,
     with grays in between (so anti-aliased text stays smooth). Pixels that
-    have real color (figures, highlights, colored text) are left untouched.
-    The PDF file itself is never modified. Returns None if numpy is missing.
+    have real color (figures, highlights, colored text) are kept, except that
+    the white fringe of anti-aliased colored text is replaced by the theme
+    background (no bright halo). The PDF file itself is never modified.
+
+    Works on uint8 arrays with lookup tables (fast, low memory); pages with no
+    color at all (most text pages) take an even shorter path.
+    Returns None if numpy is missing.
     """
     try:
         import numpy as np
         from style_manager import get_pdf_dark_colors
         bg, fg = get_pdf_dark_colors()
+        weight8, neutral, sub = _dark_luts(bg, fg)
         w, h, n = pix.width, pix.height, pix.n
         data = np.frombuffer(pix.samples, dtype=np.uint8)
         data = data.reshape(h, pix.stride)[:, :w * n].reshape(h, w, n)
         out = np.empty((h, w, n), dtype=np.uint8)
-        bg_a = np.array(bg, dtype=np.float32)
-        fg_a = np.array(fg, dtype=np.float32)
-        S0, S1 = 14.0, 56.0   # saturation range over which color is kept
-        band = 256            # process in row bands to limit peak memory
+        band = 512                        # row bands keep temporaries small
         for y0 in range(0, h, band):
-            rgb = data[y0:y0 + band, :, :3].astype(np.float32)
-            mx = rgb.max(axis=2)
-            mn = rgb.min(axis=2)
-            colored = np.clip((mx - mn - S0) / (S1 - S0), 0.0, 1.0)[..., None]
-            lum = (rgb.mean(axis=2) / 255.0)[..., None]
-            neutral = fg_a + (bg_a - fg_a) * lum   # black -> fg, white -> bg
-            # Colored pixels: near-white ones (the anti-aliased fringe of
-            # colored text on white paper) would show up as a bright halo on
-            # a dark background, so the white part of those pixels is
-            # replaced by the theme background. Strongly colored pixels
-            # (t small) are untouched.
-            t = mn / 255.0
-            k = np.clip((t - 0.5) / 0.4, 0.0, 1.0)
-            rc = np.clip(rgb - (k * t)[..., None] * (255.0 - bg_a), 0.0, 255.0)
-            res = neutral * (1.0 - colored) + rc * colored
-            out[y0:y0 + band, :, :3] = np.clip(res + 0.5, 0, 255).astype(np.uint8)
+            blk = data[y0:y0 + band]
+            r, g, b = blk[:, :, 0], blk[:, :, 1], blk[:, :, 2]
+            mx = np.maximum(np.maximum(r, g), b)
+            mn = np.minimum(np.minimum(r, g), b)
+            d = mx - mn
+            lum = ((r.astype(np.uint16) + g + b) // 3).astype(np.uint8)
+            if int(d.max()) < 14:
+                # no color in this band: pure lookup
+                for c in range(3):
+                    out[y0:y0 + band, :, c] = neutral[c][lum]
+            else:
+                wt = weight8[d].astype(np.uint16)
+                iw = 255 - wt
+                for c in range(3):
+                    ch = blk[:, :, c]
+                    sb = sub[c][mn]
+                    rc = np.maximum(ch, sb) - sb          # ch - sb, floored at 0
+                    nv = neutral[c][lum].astype(np.uint16)
+                    out[y0:y0 + band, :, c] = (
+                        (nv * iw + rc.astype(np.uint16) * wt + 127) // 255
+                    ).astype(np.uint8)
         if n == 4:
             out[:, :, 3] = data[:, :, 3]
         img = QImage(out.data, w, h, w * n, img_format)
@@ -2824,6 +2858,7 @@ class PDFViewer(QWidget):
 
     def on_scroll_changed(self, value):
         """Handle scroll position changes to update current page"""
+        self._lazy_update_pages()
         if not self.pdf_document or not self.page_labels:
             return
 
@@ -4702,6 +4737,14 @@ class PDFViewer(QWidget):
             import gc
             gc.collect()
 
+            # Guard against a degenerate zoom factor (0/negative would give
+            # zero-size pages) and cap the top end: bitmap memory grows with
+            # the *square* of the zoom factor.
+            if not self.zoom_factor or self.zoom_factor <= 0:
+                self.zoom_factor = 1.0
+            elif self.zoom_factor > 2.0:
+                self.zoom_factor = 2.0
+
             for row_start in range(0, self.total_pages, ppl):
                 # Create a row container when displaying multiple pages per line
                 if ppl > 1:
@@ -4728,62 +4771,24 @@ class PDFViewer(QWidget):
                     try:
                         page = self.pdf_document[page_num]
 
-                        # Render page to pixmap
-                        # Guard against a degenerate zoom factor (e.g.
-                        # computed as 0 by fit_to_text_width()/
-                        # fit_page_to_window() if they ever run before the
-                        # viewport has a real size) - a zero/negative zoom
-                        # produces a zero-size fitz pixmap, which used to
-                        # render nothing with no visible error, and would
-                        # keep doing so on every refresh since zoom_factor
-                        # is persisted on self. Also cap the top end: a
-                        # runaway-large zoom multiplies both page dimensions,
-                        # so memory for the resulting bitmap grows with the
-                        # *square* of the zoom factor - on a 32-bit process
-                        # that can exhaust available memory well before any
-                        # normal document would.
-                        if not self.zoom_factor or self.zoom_factor <= 0:
-                            self.zoom_factor = 1.0
-                        elif self.zoom_factor > 2.0:
-                            self.zoom_factor = 2.0
+                        # Lazy rendering: only the exact pixel size of the
+                        # page is computed here. The bitmap itself (the big
+                        # memory consumer: width x height x 4 bytes per
+                        # page) is created later, only for the pages that
+                        # are visible or near the viewport - see
+                        # _lazy_update_pages().
                         mat = fitz.Matrix(self.zoom_factor, self.zoom_factor)
-                        pix = page.get_pixmap(matrix=mat)
-                        qpixmap = fitz_pixmap_to_qpixmap(pix, dark=pdf_dark_mode_active())
-                        pix = None  # drop the fitz Pixmap the instant we're
-                                    # done with it - it holds its own
-                                    # separate copy of the raw pixel data
-                                    # alongside the QPixmap we just built.
-                        if qpixmap is None:
-                            # Retry once at half the zoom in case the
-                            # allocation simply failed for this page's size
-                            # at the current zoom (e.g. a very large page,
-                            # or memory that's already tight from earlier
-                            # pages in this same document) - better to show
-                            # a smaller page than none at all.
-                            pix = None
-                            retry_zoom = max(self.zoom_factor / 2.0, 0.25)
-                            retry_mat = fitz.Matrix(retry_zoom, retry_zoom)
-                            retry_pix = page.get_pixmap(matrix=retry_mat)
-                            qpixmap = fitz_pixmap_to_qpixmap(retry_pix, dark=pdf_dark_mode_active())
-                            retry_pix = None
-                            if qpixmap is None:
-                                print(f"❌ Failed to render page {page_num} to a "
-                                      f"pixmap (zoom={self.zoom_factor}, retry "
-                                      f"at {retry_zoom} also failed); skipping "
-                                      f"this page.")
-                                continue
-                            else:
-                                print(f"⚠️ Page {page_num} rendered at reduced "
-                                      f"zoom ({retry_zoom} instead of "
-                                      f"{self.zoom_factor}) after the first "
-                                      f"attempt ran out of memory.")
+                        irect = (page.rect * mat).irect   # same size get_pixmap() gives
+                        page_w = max(1, irect.width)
+                        page_h = max(1, irect.height)
 
                         # Extract hyperlinks
                         links = self._extract_page_links(page, self.zoom_factor)
 
                         # Create label
                         page_label = SelectablePageLabel(page_num, self, links=links)
-                        page_label.setPixmap(qpixmap)
+                        page_label.setFixedSize(page_w, page_h)
+                        page_label._lazy_pending = True    # no bitmap yet
                         page_label.setAlignment(Qt.AlignCenter)
                         self.page_labels.append(page_label)
 
@@ -4817,11 +4822,106 @@ class PDFViewer(QWidget):
                 notice.setStyleSheet("padding: 30px; font-size: 11pt;")
                 self.content_layout.addWidget(notice)
 
+            self._compute_page_spans(ppl)
+            self._lazy_update_pages()
             self.update_page_controls()
         except Exception as e:
             print(f"❌ Error rendering pages: {e}")
             import traceback
             traceback.print_exc()
+
+    # ------------------------------------------------------------------
+    # Lazy page rendering (keeps memory low and refresh fast)
+    # ------------------------------------------------------------------
+    def _compute_page_spans(self, ppl):
+        """Vertical extent (top, bottom) of every page label in the content
+        widget, from the known page sizes (no layout pass needed)."""
+        spacing = self.content_layout.spacing()
+        top = self.content_layout.contentsMargins().top()
+        row_h = {}
+        for lb in self.page_labels:
+            r = lb.page_number // ppl
+            row_h[r] = max(row_h.get(r, 0), lb.height())
+        row_top = {}
+        y = top
+        for r in sorted(row_h):
+            row_top[r] = y
+            y += row_h[r] + spacing
+        for lb in self.page_labels:
+            r = lb.page_number // ppl
+            lb._span = (row_top[r], row_top[r] + row_h[r])
+
+    def _load_page_pixmap(self, label):
+        """Render one page into its label (on demand)."""
+        if not self.pdf_document or label.page_number >= len(self.pdf_document):
+            return
+        page = self.pdf_document[label.page_number]
+        dark = pdf_dark_mode_active()
+        zoom = self.zoom_factor
+        pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
+        qpixmap = fitz_pixmap_to_qpixmap(pix, dark=dark)
+        pix = None  # free the raw samples right away
+        if qpixmap is None:
+            # Out of memory at this size: retry at half zoom and stretch
+            retry_zoom = max(zoom / 2.0, 0.25)
+            retry_pix = page.get_pixmap(matrix=fitz.Matrix(retry_zoom, retry_zoom))
+            qpixmap = fitz_pixmap_to_qpixmap(retry_pix, dark=dark)
+            retry_pix = None
+            if qpixmap is None:
+                print(f"❌ Failed to render page {label.page_number}")
+                return
+            qpixmap = qpixmap.scaled(label.size(), Qt.IgnoreAspectRatio,
+                                     Qt.SmoothTransformation)
+        elif qpixmap.size() != label.size():
+            qpixmap = qpixmap.scaled(label.size(), Qt.IgnoreAspectRatio,
+                                     Qt.SmoothTransformation)
+        label._lazy_pending = False
+        QLabel.setPixmap(label, qpixmap)
+
+    def _lazy_update_pages(self):
+        """Render the pages near the viewport, release the ones far away.
+
+        Only a few pages hold a bitmap at any time, so memory no longer
+        grows with the page count of the document.
+        """
+        labels = self.page_labels
+        if not labels or not self.pdf_document or getattr(self, '_lazy_busy', False):
+            return
+        self._lazy_busy = True
+        try:
+            vbar = self.scroll_area.verticalScrollBar()
+            top = vbar.value()
+            vh = max(self.scroll_area.viewport().height(), 500)
+            need_lo, need_hi = top - vh, top + 2 * vh      # render window
+            keep_lo, keep_hi = top - 3 * vh, top + 4 * vh  # release outside
+            for lb in labels:
+                span = getattr(lb, '_span', None)
+                if span is None:
+                    continue
+                t, b = span
+                loaded = not getattr(lb, '_lazy_pending', False)
+                if b >= need_lo and t <= need_hi:
+                    if not loaded:
+                        try:
+                            self._load_page_pixmap(lb)
+                        except Exception as e:
+                            print(f"Page {lb.page_number} render failed: {e}")
+                elif loaded and (b < keep_lo or t > keep_hi):
+                    # keep pages that carry search highlights / a drawing
+                    if getattr(lb, '_original_pixmap', None) is None \
+                            and not getattr(lb, 'annot_drawing', False):
+                        QLabel.setPixmap(lb, QPixmap())
+                        lb._lazy_pending = True
+        finally:
+            self._lazy_busy = False
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self._lazy_update_pages)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self._lazy_update_pages)
 
     def _extract_page_links(self, page, zoom_factor):
         """Extract all hyperlinks from a PDF page - ENHANCED VERSION
@@ -6813,8 +6913,23 @@ class SelectablePageLabel(QLabel):
         # Annotation drawing state
         self.annot_drawing = False
         self.annot_temp_pixmap = None
+        self._lazy_pending = False   # True while the page bitmap is not rendered
+        self._span = None
         
         self.setMouseTracking(True)
+
+    def pixmap(self):
+        """Page bitmap. A page whose bitmap was not rendered yet (lazy
+        rendering) is rendered on demand, so all code that reads the pixmap
+        keeps working for every page."""
+        pm = super().pixmap()
+        if (pm is None or pm.isNull()) and self._lazy_pending:
+            try:
+                self.pdf_viewer._load_page_pixmap(self)
+            except Exception as e:
+                print(f"On-demand page render failed: {e}")
+            pm = super().pixmap()
+        return pm
     
     def _is_annotation_mode_active(self):
         """Check if annotation toolbar is visible and a tool is selected"""
