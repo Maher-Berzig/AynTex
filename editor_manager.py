@@ -4,14 +4,149 @@ Editor Manager - Handles text editor creation, management, and operations
 """
 import re
 import os
+import time
 from PyQt5.QtWidgets import (
     QPlainTextEdit, QTabWidget, QVBoxLayout, QWidget, QLabel, QSizePolicy,QProgressDialog,
+    QFrame, QProgressBar,
     QTextEdit, QPushButton, QListWidget, QSplitter, QMenu, QAction, QInputDialog, 
     QMessageBox, QFileDialog, QApplication, QDialog, QHBoxLayout, QDialogButtonBox
 )
-from PyQt5.QtCore import Qt, QTimer, QRect, QPoint, pyqtSignal
+from PyQt5.QtCore import Qt, QTimer, QRect, QPoint, QEvent, pyqtSignal
 from PyQt5.QtGui import QFont, QTextCursor, QColor, QPolygon, QPen, QBrush
      
+
+class FileLoadProgress(QFrame):
+    """Progress bar with an estimated remaining time, shown while a large file
+    is opened (reading, building the document, analysing its structure,
+    opening the tab).  Highlighting is not part of it - it keeps running in
+    the background as before.
+
+    The bar is time based: percent = elapsed / (elapsed + estimated remaining),
+    so it always agrees with the "time remaining" text and never goes back.
+    """
+    _active = []                # open bars (stacked when several files load at once)
+
+    def __init__(self, main_window, file_name):
+        super().__init__(main_window)
+        self._mw = main_window
+        self._t_start = time.monotonic()
+        self._pct = 0
+        self._done = False
+        self.setFrameShape(QFrame.StyledPanel)
+        self.setAutoFillBackground(True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 8, 12, 8)
+        lay.setSpacing(4)
+        self._title = QLabel(f"Opening {file_name}")
+        f = self._title.font()
+        f.setBold(True)
+        self._title.setFont(f)
+        self._bar = QProgressBar()
+        self._bar.setRange(0, 100)
+        self._bar.setValue(0)
+        self._bar.setTextVisible(True)
+        self._bar.setFixedHeight(16)
+        self._status = QLabel("")
+        lay.addWidget(self._title)
+        lay.addWidget(self._bar)
+        lay.addWidget(self._status)
+        self.setFixedWidth(400)
+        self.adjustSize()
+        FileLoadProgress._active.append(self)
+        main_window.installEventFilter(self)
+        self._reposition()
+        self.show()
+        self.raise_()
+        self.repaint()
+
+    def _reposition(self):
+        try:
+            idx = FileLoadProgress._active.index(self) if self in FileLoadProgress._active else 0
+            w, h = self.width(), self.height()
+            x = max(0, (self._mw.width() - w) // 2)
+            y = max(0, self._mw.height() - h - 70 - idx * (h + 8))
+            self.move(x, y)
+            self.raise_()
+        except RuntimeError:
+            pass
+
+    def eventFilter(self, obj, event):
+        if obj is self._mw and event.type() == QEvent.Resize:
+            self._reposition()
+        return False
+
+    @staticmethod
+    def _format_remaining(sec):
+        if sec < 1.0:
+            return "less than a second remaining"
+        if sec < 60:
+            return f"about {int(sec + 0.5)} s remaining"
+        m, s = divmod(int(sec + 0.5), 60)
+        return f"about {m} min {s:02d} s remaining"
+
+    def report(self, text, remaining=None):
+        """Show what is being done and the estimated time still needed.
+
+        Repaints immediately (without running the event loop, so nothing else
+        can interfere) - the next step may block the window for a while.
+        """
+        if self._done:
+            return
+        elapsed = time.monotonic() - self._t_start
+        if remaining is not None:
+            pct = int(100.0 * elapsed / max(elapsed + max(remaining, 0.0), 1e-6))
+            self._pct = max(self._pct, min(pct, 99))      # never goes back, never 100 early
+            text = f"{text} - {self._format_remaining(remaining)}"
+        self._bar.setValue(self._pct)
+        self._status.setText(text)
+        self.repaint()
+
+    def finalize(self, wait_ms=250):
+        """Run the last part of the bar while the steps queued by the caller
+        (scheduled earlier than `wait_ms`) are executed, then finish.
+        If they block the window, the bar completes as soon as they are done."""
+        if self._done:
+            return
+        deadline = time.monotonic() + wait_ms / 1000.0
+        self._final_timer = QTimer(self)
+
+        def tick():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                self._final_timer.stop()
+                self.finish()
+            else:
+                self.report("Finalizing", left)
+
+        self._final_timer.timeout.connect(tick)
+        self._final_timer.start(30)
+        tick()
+
+    def finish(self):
+        if self._done:
+            return
+        self._done = True
+        try:
+            self._bar.setValue(100)
+            self._status.setText(f"Done in {time.monotonic() - self._t_start:.1f} s")
+            self.repaint()
+            QTimer.singleShot(600, self._close)
+        except RuntimeError:
+            pass
+
+    def _close(self):
+        try:
+            if self in FileLoadProgress._active:
+                FileLoadProgress._active.remove(self)
+            self._mw.removeEventFilter(self)
+            self.hide()
+            self.deleteLater()
+            for other in FileLoadProgress._active:
+                other._reposition()
+        except RuntimeError:
+            pass
+
 
 class EditorManager:
     def __init__(self, main_window):
@@ -585,9 +720,111 @@ class EditorManager:
             self.main_window.update_title()
             editor.setFocus()
             
+    LARGE_FILE_LINES = 3000     # above this, a progress bar is shown while opening
+
+    @staticmethod
+    def _advance_lines(text, pos, n_lines):
+        """Offset reached after `n_lines` more lines starting at `pos`
+        (always ends just after a newline, or at the end of the text)."""
+        find = text.find
+        end = len(text)
+        for _ in range(n_lines):
+            i = find('\n', pos)
+            if i < 0:
+                return end
+            pos = i + 1
+        return pos
+
+    def _load_content_with_progress(self, editor, content, progress):
+        """Build the document of a large file in slices (the editor is not
+        shown yet) so the progress bar follows the real work.
+
+        The result is identical to editor.loadFileContent(content).  The time
+        still needed is estimated from the speed measured on the first slice
+        and refined after every slice:
+          build the document + analyse the structure (folding) + opening the
+          tab and finishing.
+        """
+        clock = time.monotonic
+        STEP = 1500
+        total_lines = content.count('\n') + 1
+        doc = editor.document()
+
+        first_end = self._advance_lines(content, 0, STEP)
+        first_lines = max(1, content.count('\n', 0, first_end))
+        progress.report("Building the document")
+
+        doc.setUndoRedoEnabled(False)       # the load must not be undoable
+        try:
+            t0 = clock()
+            editor.setContentSafely(content[:first_end], restore_cursor=False)
+            build_time = clock() - t0
+            done_lines = first_lines
+
+            # calibrate the structure analysis on the first slice
+            t1 = clock()
+            editor._fold_cache_valid = False
+            editor._parse_folding_regions()
+            fold_rate = max((clock() - t1) / first_lines, 1e-7)
+
+            def remaining():
+                rate = build_time / max(done_lines, 1)
+                rem_build = rate * max(total_lines - done_lines, 0)
+                rem_fold = fold_rate * total_lines          # analysis of the full text
+                rem_after = 0.3                             # tab + finishing
+                return rem_build + rem_fold + rem_after
+
+            progress.report("Building the document", remaining())
+            pos = first_end
+            while pos < len(content):
+                end = self._advance_lines(content, pos, STEP)
+                t = clock()
+                cur = QTextCursor(doc)
+                cur.movePosition(QTextCursor.End)
+                cur.insertText(content[pos:end])
+                build_time += clock() - t
+                done_lines += max(1, content.count('\n', pos, end))
+                pos = end
+                progress.report("Building the document", remaining())
+        finally:
+            doc.setUndoRedoEnabled(True)
+
+        # structure analysis of the complete document (blocking step)
+        progress.report("Analyzing the document structure",
+                        fold_rate * total_lines + 0.3)
+        t = clock()
+        editor._fold_cache_valid = False
+        editor._parse_folding_regions()
+        fold_real = clock() - t
+        progress.final_estimate = 0.3                  # tab + finishing
+
+        # same ending as loadFileContent()
+        cursor = editor.textCursor()
+        if cursor.position() != 0:
+            cursor.movePosition(QTextCursor.Start)
+            editor.setTextCursor(cursor)
+        editor.verticalScrollBar().setValue(0)
+        editor.updateLineNumberAreaWidth()
+        editor.ensureCursorVisible()
+        editor.lineNumberArea.update()
+        progress.report("Preparing the editor", progress.final_estimate)
+
+
     def create_new_editor_tab(self, filename="Untitled", pdf_path=None, content=None):
         """Create new editor tab - Fixed for proper file tracking and closure"""
+        progress = None
         try:
+            # Large files (> LARGE_FILE_LINES lines): show a progress bar
+            # while the file is read and the document is built.
+            if content is not None and content.count('\n') > self.LARGE_FILE_LINES:
+                try:
+                    progress = FileLoadProgress(
+                        self.main_window, os.path.basename(filename))
+                    progress.report("Preparing the document")
+                except Exception as e:
+                    print(f"Progress bar unavailable: {e}")
+                    progress = None
+
             # ✅ Check if we need to remove welcome tabs first
             self._remove_welcome_tabs_if_needed()
 
@@ -788,10 +1025,16 @@ class EditorManager:
                 # open across that is not supported by Qt and corrupted the document
                 # (native crash on Windows 7 / Qt 5.15.2).  setPlainText() is already
                 # one atomic replacement, so the wrapper added nothing.
-                editor.loadFileContent(content)
+                if progress is not None:
+                    self._load_content_with_progress(editor, content, progress)
+                else:
+                    editor.loadFileContent(content)
 
                 editor.blockSignals(False)
                 self._loading_file = False
+                if progress is not None:
+                    progress.report("Opening the editor tab",
+                                    getattr(progress, 'final_estimate', 0.3))
 
                 # Reattach highlighter after load — deferred so UI renders first
                 def restore_highlighter(h=highlighter, e=editor):
@@ -929,22 +1172,34 @@ class EditorManager:
             self._highlight_active_editor(editor)
             
             # Schedule a delayed update to ensure fold markers appear
-            QTimer.singleShot(100, lambda: self._trigger_fold_region_update(editor))
+            QTimer.singleShot(100, lambda: self._trigger_fold_region_update(
+                editor, force=(progress is None)))
         
             #print(f"✅ Created editor tab for: {display_name} (path: {full_path})")
+            if progress is not None:
+                # Finish only after the steps queued above (folding update,
+                # highlighter attach ...) have run: they are scheduled at
+                # 100 ms, this fires after them.
+                progress.finalize(250)
             return editor
 
         except Exception as e:
             print(f"❌ Error creating editor tab: {e}")
             import traceback
             traceback.print_exc()
+            if progress is not None:
+                progress.finish()
             return None
 
-    def _trigger_fold_region_update(self, editor):
-        """Trigger fold region parsing and UI update for an editor"""
+    def _trigger_fold_region_update(self, editor, force=True):
+        """Trigger fold region parsing and UI update for an editor.
+
+        force=False keeps a still-valid fold cache (used for large files whose
+        structure was analysed a moment ago and has not changed since)."""
         try:
             if editor and hasattr(editor, '_parse_folding_regions'):
-                editor._fold_cache_valid = False  # Force re-parse
+                if force:
+                    editor._fold_cache_valid = False  # Force re-parse
                 editor._parse_folding_regions()
                 if hasattr(editor, 'lineNumberArea'):
                     editor.lineNumberArea.update()
@@ -1898,7 +2153,25 @@ class EditorManager:
 
             if hasattr(self.main_window, 'is_rtl'):
                 alignment = Qt.AlignRight if self.main_window.is_rtl else Qt.AlignLeft
-                editor.setAlignment(alignment)
+                # setAlignment() formats EVERY block.  Each block change used to
+                # fire on_text_changed(), which compares the whole text with the
+                # saved text - i.e. O(lines^2) work and a long freeze when
+                # opening a large file.  Formatting the blocks is not a user
+                # edit, so it must not be tracked (nor recorded for undo).
+                # In left-to-right mode the blocks already have the right
+                # (default) format - create_new_editor_tab() applied the
+                # alignment to the editor before the content was loaded - so
+                # the per-block pass is only needed for right-to-left text.
+                if alignment == Qt.AlignRight:
+                    doc = editor.document()
+                    undo_was_enabled = doc.isUndoRedoEnabled()
+                    doc.setUndoRedoEnabled(False)
+                    self._loading_file = True
+                    try:
+                        editor.setAlignment(alignment)
+                    finally:
+                        self._loading_file = False
+                        doc.setUndoRedoEnabled(undo_was_enabled)
 
             # Reset cursor and scroll
             cursor = editor.textCursor()
