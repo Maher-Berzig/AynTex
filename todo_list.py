@@ -11,7 +11,87 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import Qt, QSize, QTimer
 from PyQt5.QtGui import QFont, QTextOption, QFontMetrics, QColor, QBrush, QIcon
+import shutil
 import app_info
+
+
+# ----------------------------------------------------------------------------
+# Storage of the todo lists (shared by TodoApp and the start-up auto-open check)
+# ----------------------------------------------------------------------------
+def get_todo_file_path():
+    """Full path of TodoList.json in the application's config directory."""
+    app_name = app_info.APP_NAME
+    system = sys.platform.lower()
+
+    if system.startswith('win'):
+        appdata = os.environ.get('APPDATA')
+        if appdata:
+            config_dir = os.path.join(appdata, app_name)
+        else:
+            config_dir = os.path.join(os.path.expanduser('~'), 'AppData', 'Roaming', app_name)
+    elif system.startswith('darwin'):
+        config_dir = os.path.join(os.path.expanduser('~'), 'Library', 'Application Support', app_name)
+    else:
+        xdg = os.environ.get('XDG_CONFIG_HOME')
+        if xdg:
+            config_dir = os.path.join(xdg, app_name)
+        else:
+            config_dir = os.path.join(os.path.expanduser('~'), '.config', app_name)
+
+    os.makedirs(config_dir, exist_ok=True)
+    return os.path.join(config_dir, "TodoList.json")
+
+
+def _load_json_file(path):
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("unexpected content")
+    return data
+
+
+def read_todo_data(path=None):
+    """Read the saved lists.  If TodoList.json is missing, empty or damaged
+    (e.g. the application was killed while it was being written) the backup
+    TodoList.json.bak is used.  Returns a dict, or None if nothing usable."""
+    path = path or get_todo_file_path()
+    for candidate in (path, path + ".bak"):
+        try:
+            if os.path.exists(candidate):
+                return _load_json_file(candidate)
+        except Exception as e:
+            print(f"Todo file unreadable ({candidate}): {e}")
+    return None
+
+
+def write_todo_data(path, data):
+    """Write the lists so that an abrupt termination can never leave a
+    half-written file: write a temporary file, flush it to disk, keep the
+    previous valid version as .bak, then replace the real file atomically."""
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except OSError:
+            pass
+    try:
+        if os.path.exists(path):
+            _load_json_file(path)                     # only back up a valid file
+            shutil.copyfile(path, path + ".bak")
+    except Exception:
+        pass
+    last_error = None
+    for _ in range(5):                                # antivirus / indexer may lock it briefly
+        try:
+            os.replace(tmp, path)
+            return
+        except OSError as e:
+            last_error = e
+            import time as _time
+            _time.sleep(0.05)
+    raise last_error
 
 class ContentSizedTabBar(QTabBar):
     def tabSizeHint(self, index):
@@ -188,6 +268,8 @@ class TaskDelegate(QStyledItemDelegate):
 class TodoTab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._editing_item = None      # task currently loaded in the input field
+        self._saving_edit = False
         self.setupUI()
         self.update_button_state()
         self.refresh_styles()
@@ -355,12 +437,11 @@ class TodoTab(QWidget):
         self.delete_btn = QPushButton("⌫ Delete")
         self.indent_btn = QPushButton("➡ Indent")
         self.outdent_btn = QPushButton("⬅ Outdent")
-        self.edit_btn = QPushButton("✏ Edit")
         self.priority_btn = QPushButton("🎯 Change Priority")
         self.due_date_btn = QPushButton("📅 Set Due Date")
         
         for btn in [self.up_btn, self.down_btn, self.delete_btn, 
-                   self.indent_btn, self.outdent_btn, self.edit_btn, self.priority_btn, self.due_date_btn]:
+                   self.indent_btn, self.outdent_btn, self.priority_btn, self.due_date_btn]:
             btn.setFixedHeight(28)
             btn.setStyleSheet("""
                 QPushButton {
@@ -457,17 +538,17 @@ class TodoTab(QWidget):
         main_layout.addWidget(self.tree, stretch=1)
 
         # Connect signals
-        self.add_btn.clicked.connect(self.add_task)
+        self.add_btn.clicked.connect(self.submit_task)
         self.delete_btn.clicked.connect(self.delete_task)
         self.up_btn.clicked.connect(self.move_up)
         self.down_btn.clicked.connect(self.move_down)
         self.indent_btn.clicked.connect(self.indent_task)
         self.outdent_btn.clicked.connect(self.outdent_task)
-        self.edit_btn.clicked.connect(self.edit_task)
         self.priority_btn.clicked.connect(self.change_priority)
         self.due_date_btn.clicked.connect(self.set_due_date)
         self.tree.itemChanged.connect(self.on_item_changed)
         self.tree.itemSelectionChanged.connect(self.update_button_state)
+        self.tree.itemSelectionChanged.connect(self._on_selection_changed)
         
         self.resize_timer = QTimer()
         self.resize_timer.setSingleShot(True)
@@ -580,7 +661,7 @@ class TodoTab(QWidget):
             }}
         """
         for btn in [self.up_btn, self.down_btn, self.delete_btn,
-                    self.indent_btn, self.outdent_btn, self.edit_btn,
+                    self.indent_btn, self.outdent_btn,
                     self.priority_btn, self.due_date_btn]:
             btn.setStyleSheet(ctrl_style)
 
@@ -678,12 +759,12 @@ class TodoTab(QWidget):
         self.tree.viewport().update()
 
     def on_auto_open_changed(self, state):
-        """Save state when auto-open checkbox changes"""
-        # Find parent TodoApp and save
+        """Auto-open is one setting for the whole Todo List: hand it to TodoApp,
+        which keeps every list's checkbox in sync and saves it."""
         parent = self.parent()
         while parent:
             if isinstance(parent, TodoApp):
-                parent.save_state()
+                parent.set_auto_open(state == Qt.Checked, source=self)
                 break
             parent = parent.parent()
 
@@ -692,13 +773,20 @@ class TodoTab(QWidget):
         if obj == self.input:
             if event.type() == event.KeyPress:
                 if event.key() == Qt.Key_Return and event.modifiers() == Qt.ControlModifier:
-                    self.add_task()
+                    self.submit_task()
+                    return True
+                if event.key() == Qt.Key_Escape and self._editing_item is not None:
+                    self.tree.clearSelection()      # cancel the modification
                     return True
         
         # Handle tree viewport resize
         if hasattr(self, 'tree') and obj == self.tree.viewport():
             if event.type() == event.Resize:
                 self.resize_timer.start(100)
+            elif event.type() == event.MouseButtonPress:
+                # a click on the empty area deselects -> back to "Add Task"
+                if not self.tree.indexAt(event.pos()).isValid():
+                    self.tree.clearSelection()
         
         return super().eventFilter(obj, event)
 
@@ -717,6 +805,63 @@ class TodoTab(QWidget):
             update_item_height(root.child(i))
         
         self.tree.scheduleDelayedItemsLayout()
+
+    # --- selecting a task loads it into the input field ------------------
+    def _on_selection_changed(self):
+        selected = self.tree.selectedItems()
+        if len(selected) == 1:
+            item = selected[0]
+            if item is not self._editing_item:     # same task: keep unsaved changes
+                self._begin_edit(item)
+        else:
+            self._end_edit(clear_input=True)
+
+    def _begin_edit(self, item):
+        """Load `item` into the input field; the button becomes "Save Task"."""
+        self._editing_item = item
+        self.input.setPlainText(item.text(1))
+        self.input.moveCursor(self.input.textCursor().End)
+        priority = item.data(1, Qt.UserRole) or 'Normal'
+        idx = self.priority_combo.findText(priority)
+        if idx >= 0:
+            self.priority_combo.setCurrentIndex(idx)
+        self.add_btn.setText("Save Task")
+        self.add_btn.setToolTip("Save the changes to the selected task (Ctrl+Enter). "
+                                "Esc or a click on an empty area cancels.")
+
+    def _end_edit(self, clear_input=True):
+        """Back to "new task" mode."""
+        self._editing_item = None
+        if clear_input:
+            self.input.clear()
+        self.add_btn.setText("Add Task")
+        self.add_btn.setToolTip("")
+
+    def submit_task(self):
+        """Button / Ctrl+Enter: save the loaded task, or add a new one."""
+        if self._editing_item is not None:
+            self.save_task()
+        else:
+            self.add_task()
+
+    def save_task(self):
+        item = self._editing_item
+        if item is None:
+            return
+        text = self.input.toPlainText().strip()
+        if not text:
+            return
+        priority = self.priority_combo.currentText()
+        self._saving_edit = True
+        try:
+            item.setText(1, text)
+            item.setData(1, Qt.UserRole, priority)
+        finally:
+            self._saving_edit = False
+        self.updateStats()
+        QTimer.singleShot(10, self.update_all_row_heights)
+        self._trigger_auto_save()
+        self.tree.clearSelection()          # leaves edit mode (input cleared, "Add Task")
 
     def add_task(self):
         text = self.input.toPlainText().strip()
@@ -833,22 +978,6 @@ class TodoTab(QWidget):
                 item.setData(1, Qt.UserRole + 1, result[0])  # Set due date
             QTimer.singleShot(10, self.update_all_row_heights)
 
-    def edit_task(self):
-        selected = self.tree.selectedItems()
-        if not selected:
-            return
-        
-        item = selected[0]
-        current_text = item.text(1)
-        
-        text, ok = QInputDialog.getMultiLineText(
-            self, "Edit Task", "Edit task text:", current_text
-        )
-        
-        if ok and text.strip():
-            item.setText(1, text.strip())
-            QTimer.singleShot(10, self.update_all_row_heights)
-
     def delete_task(self):
         selected = self.tree.selectedItems()
         if not selected:
@@ -863,6 +992,8 @@ class TodoTab(QWidget):
             index = self.tree.indexOfTopLevelItem(item)
             self.tree.takeTopLevelItem(index)
         
+        # (the selection handler keeps the input field in step: Qt selects the
+        #  neighbouring task after a removal, or nothing is selected any more)
         self.updateStats()
         self._trigger_auto_save()
 
@@ -994,6 +1125,9 @@ class TodoTab(QWidget):
         self.tree.setCurrentItem(item_clone)
 
     def on_item_changed(self, item, column):
+        # the loaded task was changed in the table itself (inline edit)
+        if item is self._editing_item and column == 1 and not self._saving_edit:
+            self.input.setPlainText(item.text(1))
         self.updateStats()
         if column == 0:
             QTimer.singleShot(10, self.update_all_row_heights)
@@ -1027,7 +1161,6 @@ class TodoTab(QWidget):
         self.down_btn.setEnabled(has_selection)
         self.indent_btn.setEnabled(has_selection)
         self.outdent_btn.setEnabled(has_selection)
-        self.edit_btn.setEnabled(has_selection)
         self.priority_btn.setEnabled(has_selection)
         self.due_date_btn.setEnabled(has_selection)
 
@@ -1132,12 +1265,19 @@ class TodoApp(QWidget):
     def __init__(self, main_window=None):
         super().__init__()
         self.main_window = main_window
+        self._auto_open = False        # ONE setting for the whole Todo List
+        self._loading = False          # True while load_state() builds the lists
         self.setWindowTitle("Todo List")
         self.setGeometry(100, 100, 800, 600)
         self.setMinimumSize(400, 300)
         self.setupUI()
         self.load_state()
         self.refresh_styles()
+        # The list normally lives in a tab of the PDF pane, so closeEvent()
+        # is not called when the whole application exits: save on quit too.
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._save_on_quit)
 
     def setupUI(self):
         main_layout = QVBoxLayout(self)
@@ -1363,30 +1503,7 @@ class TodoApp(QWidget):
 
     def todo_file_path(self):
         """Return the full path to the TodoList.json file using the app's config directory."""
-        app_name = app_info.APP_NAME 
-        system = sys.platform.lower()
-
-        if system.startswith('win'):
-            appdata = os.environ.get('APPDATA')
-            if appdata:
-                config_dir = os.path.join(appdata, app_name)
-            else:
-                config_dir = os.path.join(os.path.expanduser('~'), 'AppData', 'Roaming', app_name)
-        elif system.startswith('darwin'):
-            config_dir = os.path.join(os.path.expanduser('~'), 'Library', 'Application Support', app_name)
-        else:
-            xdg = os.environ.get('XDG_CONFIG_HOME')
-            if xdg:
-                config_dir = os.path.join(xdg, app_name)
-            else:
-                config_dir = os.path.join(os.path.expanduser('~'), '.config', app_name)
-
-        os.makedirs(config_dir, exist_ok=True)
-        path = os.path.join(config_dir, "TodoList.json")
-        #print(f"DEBUG: Todo file path = {path}")
-        return path
-
-
+        return get_todo_file_path()
 
     def add_tab(self, title=None):
         """Add a new tab to the todo list"""
@@ -1397,6 +1514,10 @@ class TodoApp(QWidget):
             title = title.strip()
         
         tab = TodoTab(self)  # Pass parent
+        # show the current (global) Auto-open setting without triggering a save
+        tab.auto_open_checkbox.blockSignals(True)
+        tab.auto_open_checkbox.setChecked(self._auto_open)
+        tab.auto_open_checkbox.blockSignals(False)
         index = self.tabs.addTab(tab, title)
         self.tabs.setCurrentIndex(index)
         return tab
@@ -1491,7 +1612,7 @@ class TodoApp(QWidget):
                 current_tab.updateStats()
 
     def get_all_data(self):
-        data = {"tabs": [], "auto_open": False}
+        data = {"tabs": [], "auto_open": bool(self._auto_open)}
         for i in range(self.tabs.count()):
             tab = self.tabs.widget(i)
             tab_title = self.tabs.tabText(i)
@@ -1500,53 +1621,69 @@ class TodoApp(QWidget):
                 "title": tab_title,
                 "items": tab_items
             })
-            if hasattr(tab, 'auto_open_checkbox'):
-                data["auto_open"] = tab.auto_open_checkbox.isChecked()
         return data
-    
-    
+
+    def set_auto_open(self, value, source=None):
+        """Auto-open is a single setting: keep every list's checkbox in sync
+        (each list has its own checkbox, but the last one used to win when the
+        file was written) and save it immediately."""
+        if self._loading:
+            return
+        self._auto_open = bool(value)
+        for i in range(self.tabs.count()):
+            tab = self.tabs.widget(i)
+            cb = getattr(tab, 'auto_open_checkbox', None)
+            if cb is not None and tab is not source and cb.isChecked() != self._auto_open:
+                cb.blockSignals(True)
+                cb.setChecked(self._auto_open)
+                cb.blockSignals(False)
+        self.save_state()
+
     def closeEvent(self, event):
         self.save_state()
         super().closeEvent(event)
 
+    def _save_on_quit(self):
+        try:
+            self.save_state()
+        except RuntimeError:
+            pass                       # widget already destroyed
+
     def save_state(self):
-        data = self.get_all_data()
+        if self._loading:
+            return                     # never write a half-loaded list over the file
         path = self.todo_file_path()
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
+            write_todo_data(path, self.get_all_data())
         except Exception as e:
             print(f"Error saving state: {e}")
             import traceback
             traceback.print_exc()
-        
 
     def load_state(self):
         path = self.todo_file_path()
-        if not os.path.exists(path):
-            # No saved data, create default tab
+        data = read_todo_data(path)
+        if data is None:
+            if os.path.exists(path):
+                # damaged and no usable backup: keep it for inspection, start fresh
+                try:
+                    os.replace(path, path + ".corrupt")
+                except OSError:
+                    pass
             self.add_tab("My Tasks")
             return
+        self._loading = True           # no save may happen while the lists are built
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            
+            self._auto_open = bool(data.get("auto_open", False))
             tabs_data = data.get("tabs", [])
-            auto_open = data.get("auto_open", False)
-            
             if not tabs_data:
-                # No tabs saved, create default
                 self.add_tab("My Tasks")
                 return
-            
             for tab_data in tabs_data:
                 title = tab_data.get("title", "List")
                 tab = self.add_tab(title)
                 if tab:
                     tab.deserialize(tab_data.get("items", []))
-                    if hasattr(tab, 'auto_open_checkbox'):
-                        tab.auto_open_checkbox.setChecked(auto_open)
-            
         except Exception as e:
             print(f"Error loading state: {e}")
             import traceback
@@ -1554,22 +1691,19 @@ class TodoApp(QWidget):
             # On error, create default tab
             if self.tabs.count() == 0:
                 self.add_tab("My Tasks")
-            
+        finally:
+            self._loading = False
 
 
 def should_auto_open_todo(main_window=None):
-    """Check if todo list should auto-open on startup."""
+    """Check if the todo list should auto-open on startup.
+
+    Reads the same TodoList.json that TodoApp writes (the old code looked in a
+    different folder when called without a main window) and falls back to the
+    backup if the file was damaged by an abrupt shutdown."""
     try:
-        if main_window and hasattr(main_window, 'config_manager'):
-            config_dir = main_window.config_manager.config_dir
-        else:
-            config_dir = os.path.join(os.path.expanduser("~"), ".todolist_app")
-        path = os.path.join(config_dir, "TodoList.json")
-        if not os.path.exists(path):
-            return False
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data.get("auto_open", False)
+        data = read_todo_data()
+        return bool(data and data.get("auto_open", False))
     except Exception:
         return False
 
